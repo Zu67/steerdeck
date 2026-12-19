@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +19,7 @@ from steerdeck.steering import SteeringStore
 from steerdeck.supervisor import Supervisor, load_supervisor_snapshot
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+logger = logging.getLogger("steerdeck.server")
 MIME = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -48,6 +50,7 @@ class DeckApp:
         self._fingerprint = ""
         self._subscribers: list[threading.Event] = []
         self._stop = threading.Event()
+        self._poll = 0.4
         self.refresh()
 
     def refresh(self) -> TreeOfIntent:
@@ -66,16 +69,34 @@ class DeckApp:
             return self._tree
 
     def watch_loop(self) -> None:
-        while not self._stop.wait(0.4):
+        while not self._stop.wait(self._poll):
             try:
                 fingerprint = self.adapter.fingerprint(self.ref)
             except OSError:
                 continue
-            if fingerprint != self._fingerprint:
-                tree = self.refresh()
-                if self.supervisor is not None:
+            if fingerprint == self._fingerprint:
+                continue
+            try:
+                bundle = self.adapter.load(self.ref)
+                tree = distill(bundle)
+            except Exception:
+                logger.exception("Failed to reload session %s", self.ref.session_id)
+                continue
+            with self._lock:
+                self._tree = tree
+            if self.supervisor is not None:
+                try:
                     self.supervisor.run_once(tree)
-                self._broadcast()
+                except Exception:
+                    logger.exception(
+                        "Supervisor pass failed for %s; retrying without advancing fingerprint",
+                        self.ref.session_id,
+                    )
+                    self._broadcast()
+                    continue
+            with self._lock:
+                self._fingerprint = fingerprint
+            self._broadcast()
 
     def stop(self) -> None:
         self._stop.set()

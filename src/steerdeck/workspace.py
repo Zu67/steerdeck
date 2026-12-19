@@ -16,9 +16,11 @@ MAX_DIFF_CHARS = 24_000
 MAX_SNIPPET_LINES = 80
 MAX_COMMANDS = 8
 MAX_COMMAND_CHARS = 2000
+MAX_FILE_READ = 2_000_000
 PATH_RE = re.compile(r"(?:^|[\s`\"'(])([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)")
 DIFF_FILE_RE = re.compile(r"^\+\+\+ b/(.+)$", re.M)
 DIFF_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
+SECRET_SUFFIXES = (".pem", ".key")
 
 
 @dataclass
@@ -71,27 +73,61 @@ class WorkspaceEvidence:
         return corpus
 
 
+def is_secret_path(path: Path) -> bool:
+    name = path.name
+    if name == ".env" or name.startswith(".env."):
+        return True
+    if name.startswith("id_rsa"):
+        return True
+    return name.endswith(SECRET_SUFFIXES)
+
+
+def contained_file(cwd: str | None, rel: str) -> Path | None:
+    """Return a file under cwd after resolving symlinks, or None if unsafe."""
+    if not cwd or not rel:
+        return None
+    try:
+        root = Path(cwd).resolve()
+    except OSError:
+        return None
+    candidate = Path(rel)
+    path = candidate if candidate.is_absolute() else root / rel
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return None
+    if not resolved.is_file():
+        return None
+    if not resolved.is_relative_to(root):
+        return None
+    if is_secret_path(resolved):
+        return None
+    return resolved
+
+
+def _read_contained(cwd: str | None, rel: str, *, max_chars: int | None = MAX_CHARS) -> str:
+    resolved = contained_file(cwd, rel)
+    if resolved is None:
+        return ""
+    try:
+        text = resolved.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    if max_chars is not None and len(text) > max_chars:
+        return text[:max_chars]
+    return text
+
+
 def read_relevant_files(cwd: str | None, paths: list[str]) -> dict[str, str]:
     if not cwd:
         return {}
-    root = Path(cwd)
     excerpts: dict[str, str] = {}
     for rel in paths:
         if len(excerpts) >= MAX_FILES:
             break
-        candidate = Path(rel)
-        path = candidate if candidate.is_absolute() else root / rel
-        try:
-            resolved = path.resolve()
-        except OSError:
-            continue
-        if not resolved.is_file():
-            continue
-        try:
-            text = resolved.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        excerpts[rel] = text[:MAX_CHARS]
+        text = _read_contained(cwd, rel, max_chars=MAX_CHARS)
+        if text:
+            excerpts[rel] = text
     return excerpts
 
 
@@ -232,29 +268,52 @@ def _snippets(
     for path in paths:
         if len(snippets) >= MAX_FILES:
             break
-        text = files.get(path) or ""
-        if not text and cwd:
-            candidate = Path(path) if Path(path).is_absolute() else Path(cwd) / path
-            try:
-                text = candidate.read_text(encoding="utf-8", errors="replace")[:MAX_CHARS]
-            except OSError:
-                text = ""
+        # Read the full file (capped) before slicing hunk windows. Truncating to
+        # MAX_CHARS first would drop changes that live further down the file.
+        text = _read_contained(cwd, path, max_chars=MAX_FILE_READ)
+        if not text:
+            text = files.get(path) or ""
         if not text:
             continue
+        lines = text.splitlines()
         ranges = hunks.get(path) or hunks.get(_basename_key(path))
         if ranges:
-            start, end = ranges[0]
-            start = max(1, start - 3)
-            lines = text.splitlines()
-            end = min(len(lines), max(end + 3, start))
-            window = lines[start - 1 : end]
-            snippets.append(
-                FileSnippet(path=path, start_line=start, end_line=start + len(window) - 1, text="\n".join(window))
-            )
+            for start, end in _merge_ranges(ranges):
+                if len(snippets) >= MAX_FILES:
+                    break
+                window_start = max(1, start - 3)
+                window_end = min(len(lines), max(end + 3, window_start))
+                window = lines[window_start - 1 : window_end]
+                if not window:
+                    continue
+                snippets.append(
+                    FileSnippet(
+                        path=path,
+                        start_line=window_start,
+                        end_line=window_start + len(window) - 1,
+                        text="\n".join(window),
+                    )
+                )
             continue
-        lines = text.splitlines()[:MAX_SNIPPET_LINES]
-        snippets.append(FileSnippet(path=path, start_line=1, end_line=len(lines), text="\n".join(lines)[:MAX_CHARS]))
+        clipped = lines[:MAX_SNIPPET_LINES]
+        snippets.append(
+            FileSnippet(path=path, start_line=1, end_line=len(clipped), text="\n".join(clipped)[:MAX_CHARS])
+        )
     return snippets
+
+
+def _merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    if not ranges:
+        return []
+    ordered = sorted(ranges)
+    merged = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end + 4:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def _hunks_by_file(diff: str) -> dict[str, list[tuple[int, int]]]:

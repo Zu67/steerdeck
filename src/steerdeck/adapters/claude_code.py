@@ -12,9 +12,7 @@ from steerdeck.jsonl import clip_text, clip_tool_input, read_jsonl
 from steerdeck.models import AgentTranscript, NormalizedEvent, SessionBundle, SessionRef
 
 FILE_KEYS = ("file_path", "path", "filePath", "notebook_path", "target_file", "targetFile")
-SPAWN_TOOLS = {"Agent", "Task", "TaskCreate", "TaskUpdate"}
-WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "StrReplace"}
-READ_TOOLS = {"Read", "Grep", "Glob"}
+SPAWN_TOOLS = {"Agent", "Task"}
 MAX_EVENT_TEXT = 8000
 
 
@@ -248,11 +246,15 @@ def _load_meta(path: Path) -> dict[str, Any]:
 
 
 def _subagent_files(session_jsonl: Path) -> list[tuple[Path, Path]]:
-    """Find nested subagent transcripts, including files that appear mid-run."""
+    """Find nested subagent transcripts that belong to this session only.
+
+    Claude Code writes `<session-id>/subagents/agent-*.jsonl` next to
+    `<session-id>.jsonl`. A shared `<parent>/subagents/` folder is not
+    consulted — that path mixes other sessions' agents into this tree.
+    """
     folders = [
         session_jsonl.with_suffix("") / "subagents",
         session_jsonl.parent / session_jsonl.stem / "subagents",
-        session_jsonl.parent / "subagents",
     ]
     found: list[tuple[Path, Path]] = []
     seen: set[Path] = set()

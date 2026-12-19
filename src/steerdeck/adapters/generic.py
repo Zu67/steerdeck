@@ -20,7 +20,14 @@ from pathlib import Path
 from typing import Any
 
 from steerdeck.adapters.base import SessionAdapter
-from steerdeck.adapters.claude_code import events_from_records
+from steerdeck.adapters.claude_code import (
+    _agent_id_from_file,
+    _load_meta,
+    _looks_finished,
+    _stat_token,
+    _subagent_files,
+    events_from_records,
+)
 from steerdeck.jsonl import read_jsonl
 from steerdeck.models import AgentTranscript, SessionBundle, SessionRef
 
@@ -257,30 +264,47 @@ class GenericJsonlAdapter(SessionAdapter):
                 name="root",
                 agent_type="root",
                 spawn_depth=0,
-                finished=any(event.stop_reason == "end_turn" for event in events),
+                finished=any(event.stop_reason == "end_turn" for event in events) or _looks_finished(events, False),
                 prompt=prompt,
                 events=events,
                 path=str(path),
             )
         ]
-        sub_dir = path.with_suffix("") / "subagents"
-        if sub_dir.exists():
-            from steerdeck.adapters.claude_code import ClaudeCodeAdapter
-
-            claude = ClaudeCodeAdapter()
-            bundle = claude.load(ref)
-            bundle.ref.adapter = self.name
-            return bundle
+        spawn_by_tool = {event.tool_use_id: event for event in events if event.kind == "spawn" and event.tool_use_id}
+        loaded: dict[str, AgentTranscript] = {}
+        for jsonl, meta_path in _subagent_files(path):
+            meta = _load_meta(meta_path)
+            agent_id = str(meta.get("agentId") or _agent_id_from_file(jsonl))
+            child_records = [_normalize_record(item) for item in read_jsonl(jsonl)]
+            child_events = events_from_records(child_records, agent_id)
+            child_prompt = next((event.text for event in child_events if event.kind == "prompt"), "")
+            tool_use_id = meta.get("toolUseId") or meta.get("tool_use_id")
+            if not child_prompt and tool_use_id and tool_use_id in spawn_by_tool:
+                child_prompt = spawn_by_tool[tool_use_id].text
+            parent_agent = meta.get("parentAgentId") or meta.get("parent_agent_id")
+            loaded[agent_id] = AgentTranscript(
+                node_id=agent_id,
+                parent_id=str(parent_agent) if parent_agent else "root",
+                name=str(meta.get("description") or meta.get("agentType") or agent_id),
+                agent_type=meta.get("agentType"),
+                spawn_depth=int(meta.get("spawnDepth") or 1),
+                finished=bool(meta.get("finished")) or _looks_finished(child_events, False),
+                prompt=child_prompt,
+                events=child_events,
+                path=str(jsonl),
+                tool_use_id=str(tool_use_id) if tool_use_id else None,
+            )
+        agents.extend(sorted(loaded.values(), key=lambda item: (item.spawn_depth, item.node_id)))
         ref.cwd = cwd
         return SessionBundle(ref=ref, cwd=cwd, agents=agents)
 
     def fingerprint(self, ref: SessionRef) -> str:
         path = Path(ref.path)
-        try:
-            stat = path.stat()
-        except OSError:
-            return f"{path}:missing"
-        return f"{path}:{stat.st_mtime_ns}:{stat.st_size}"
+        parts = [_stat_token(path)]
+        for jsonl, meta in _subagent_files(path):
+            parts.append(_stat_token(jsonl))
+            parts.append(_stat_token(meta))
+        return "|".join(parts)
 
 
 class CursorAdapter(GenericJsonlAdapter):

@@ -109,7 +109,10 @@ function renderHistory(directives) {
     .reverse()
     .map((item) => {
       const verdict = item.review ? item.review.verdict : "";
-      const escalated = item.escalated && (item.status === "accepted" || item.status === "pushback") ? "escalated" : "";
+      const escalated =
+        item.escalated && (item.status === "accepted" || item.status === "pushback" || item.status === "clarify")
+          ? "escalated"
+          : "";
       return `<button type="button" class="history-item ${escalated}" data-directive="${escapeHtml(item.id)}"><strong>${escapeHtml(item.status)}</strong> · ${escapeHtml(nodeName(item.target_node_id))} · ${escapeHtml(verdict)}<br>${escapeHtml(item.text)}</button>`;
     })
     .join("") || "<div class='muted'>No directives yet.</div>";
@@ -216,7 +219,8 @@ function applySnapshot(snapshot) {
     }
   } else {
     const open = (snapshot.directives || []).find(
-      (item) => item.escalated && (item.status === "accepted" || item.status === "pushback")
+      (item) =>
+        item.escalated && (item.status === "accepted" || item.status === "pushback" || item.status === "clarify")
     );
     if (open) renderReview(open);
   }

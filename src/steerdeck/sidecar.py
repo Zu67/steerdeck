@@ -101,7 +101,13 @@ def _llm_review(
         "You are a sidecar reviewer for coding-agent steering. "
         "You see the live tree of intent and grounded workspace evidence. " + REVIEW_JSON_SCHEMA
     )
-    payload = complete_json(backend, prompt, system=system, retries=1)
+    payload = complete_json(
+        backend,
+        prompt,
+        system=system,
+        retries=1,
+        validate=lambda item: parse_review_payload(item, backend) is not None,
+    )
     result = parse_review_payload(payload, backend=backend)
     if result is None:
         raise SidecarResponseError(

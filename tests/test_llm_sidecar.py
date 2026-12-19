@@ -38,6 +38,26 @@ def test_extract_json_object_from_fence() -> None:
     assert payload["verdict"] == "accept"
 
 
+def test_complete_json_retries_on_schema_failure(monkeypatch) -> None:
+    replies = [
+        '{"verdict": "nope", "rationale": "bad schema", "citations": []}',
+        '{"verdict": "accept", "rationale": "ok", "citations": []}',
+    ]
+
+    def fake_complete(provider, user, *, system=None, max_tokens=1200):
+        return replies.pop(0)
+
+    monkeypatch.setattr("steerdeck.llm.complete_chat", fake_complete)
+    payload = complete_json(
+        "openai",
+        "review this",
+        retries=1,
+        validate=lambda item: item.get("verdict") in {"accept", "pushback", "clarify"},
+    )
+    assert payload["verdict"] == "accept"
+    assert replies == []
+
+
 def test_complete_json_retries_then_raises(monkeypatch) -> None:
     calls = {"n": 0}
 
@@ -54,7 +74,7 @@ def test_complete_json_retries_then_raises(monkeypatch) -> None:
 def test_openai_sidecar_assembles_evidence_prompt(monkeypatch) -> None:
     captured: dict[str, str] = {}
 
-    def fake_complete_json(provider, user, *, system=None, max_tokens=1200, retries=1):
+    def fake_complete_json(provider, user, *, system=None, max_tokens=1200, retries=1, validate=None):
         captured["user"] = user
         captured["system"] = system or ""
         return {

@@ -124,14 +124,22 @@ def post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeou
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read().decode("utf-8")
+        data = json.loads(body)
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Sidecar HTTP {exc.code}: {detail}") from exc
+        raise SidecarResponseError(f"Sidecar HTTP {exc.code}: {detail}") from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"Sidecar request failed: {exc.reason}") from exc
-    data = json.loads(body)
+        raise SidecarResponseError(f"Sidecar request failed: {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise SidecarResponseError(f"Sidecar request timed out: {exc}") from exc
+    except OSError as exc:
+        raise SidecarResponseError(f"Sidecar request failed: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise SidecarResponseError(f"Sidecar returned invalid JSON: {exc}") from exc
+    except RuntimeError as exc:
+        raise SidecarResponseError(f"Sidecar request failed: {exc}") from exc
     if not isinstance(data, dict):
-        raise RuntimeError("Sidecar returned a non-object JSON body.")
+        raise SidecarResponseError("Sidecar returned a non-object JSON body.")
     return data
 
 
@@ -218,20 +226,36 @@ def complete_json(
     system: str | None = None,
     max_tokens: int = 1200,
     retries: int = 1,
+    validate: Any | None = None,
 ) -> dict[str, Any]:
-    """Call the provider and parse a JSON object, retrying once on invalid output."""
+    """Call the provider and parse a JSON object.
+
+    Retries once on invalid JSON *or* failed schema validation when `validate`
+    is provided (a callable that returns True for an acceptable payload).
+    """
     last_text = ""
+    last_reason = "invalid JSON"
     prompt = user
     for _attempt in range(retries + 1):
         last_text = complete_chat(provider, prompt, system=system, max_tokens=max_tokens)
         payload = extract_json_object(last_text)
-        if payload is not None:
-            return payload
-        prompt = (
-            "Your previous reply was not valid JSON. "
-            "Reply with a single JSON object and no other text.\n\n"
-            f"Previous reply:\n{last_text[:2000]}\n\nOriginal request:\n{user}"
-        )
+        if payload is None:
+            last_reason = "invalid JSON"
+            prompt = (
+                "Your previous reply was not valid JSON. "
+                "Reply with a single JSON object and no other text.\n\n"
+                f"Previous reply:\n{last_text[:2000]}\n\nOriginal request:\n{user}"
+            )
+            continue
+        if validate is not None and not validate(payload):
+            last_reason = "JSON that did not match the required schema"
+            prompt = (
+                "Your previous reply was valid JSON but did not match the required schema. "
+                "Reply with a single JSON object that satisfies the schema and no other text.\n\n"
+                f"Previous reply:\n{last_text[:2000]}\n\nOriginal request:\n{user}"
+            )
+            continue
+        return payload
     raise SidecarResponseError(
-        f"Sidecar returned invalid JSON after retry. Last response starts with: {(last_text or '')[:240]!r}"
+        f"Sidecar returned {last_reason} after retry. Last response starts with: {(last_text or '')[:240]!r}"
     )

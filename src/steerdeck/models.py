@@ -10,6 +10,7 @@ Verdict = Literal["accept", "pushback", "clarify"]
 DirectiveStatus = Literal[
     "pending_review",
     "pushback",
+    "clarify",
     "accepted",
     "settled",
     "withdrawn",

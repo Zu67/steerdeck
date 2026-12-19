@@ -204,6 +204,10 @@ class Supervisor:
                 return "auto_settled"
             self.store.mark_escalated(directive_id)
             return "escalated"
+        if verdict == "clarify":
+            # Clarify is never a pushback: always leave it for the engineer.
+            self.store.mark_escalated(directive_id)
+            return "escalated"
         if rule.on_pushback == "withdraw" and not self.policy.escalate_on_pushback:
             self.store.withdraw(directive_id)
             return "withdrawn"
