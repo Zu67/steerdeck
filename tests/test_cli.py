@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from steerdeck import __version__
 from steerdeck.cli import main
 
 
@@ -27,6 +30,15 @@ def test_hook_print_config(capsys) -> None:
     captured = capsys.readouterr()
     assert code == 0
     assert "PreToolUse" in captured.out
+
+
+def test_version_flag(capsys) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--version"])
+    assert excinfo.value.code == 0
+    captured = capsys.readouterr()
+    assert __version__ in captured.out
+    assert captured.out.strip() == f"steerdeck {__version__}"
 
 
 def test_headless_demo_labels_offline_mode(tmp_path: Path, capsys) -> None:
