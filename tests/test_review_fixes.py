@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import subprocess
 import threading
 import time
 import urllib.error
+from http.client import HTTPConnection
 from io import BytesIO
 from pathlib import Path
 
@@ -16,10 +18,10 @@ from steerdeck.adapters.claude_code import SPAWN_TOOLS, ClaudeCodeAdapter, event
 from steerdeck.adapters.generic import GenericJsonlAdapter
 from steerdeck.cli import main
 from steerdeck.intent import distill
-from steerdeck.llm import SidecarResponseError, post_json
+from steerdeck.llm import SidecarResponseError, SidecarSetupError, post_json, resolve_llm_provider
 from steerdeck.models import IntentNode, ReviewResult, TreeOfIntent
 from steerdeck.policy import Policy, PolicyRule, RuleMatch
-from steerdeck.server import DeckApp
+from steerdeck.server import DeckApp, serve
 from steerdeck.sidecar import MockSidecar, build_sidecar
 from steerdeck.steering import SteeringStore
 from steerdeck.supervisor import Supervisor, SupervisorLog
@@ -120,6 +122,66 @@ def test_post_json_timeout_and_oserror(monkeypatch) -> None:
         post_json("http://example.test", {}, {})
 
 
+def test_post_json_http_exception_and_unicode(monkeypatch) -> None:
+    def incomplete(_request, timeout=45):
+        raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr("steerdeck.llm.urllib.request.urlopen", incomplete)
+    with pytest.raises(SidecarResponseError, match="partial|IncompleteRead|HTTP error"):
+        post_json("http://example.test", {}, {})
+
+    class _Binary:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def read(self):
+            return b"\xff\xfe not utf-8"
+
+    monkeypatch.setattr("steerdeck.llm.urllib.request.urlopen", lambda *a, **k: _Binary())
+    with pytest.raises(SidecarResponseError, match="non-UTF-8"):
+        post_json("http://example.test", {}, {})
+
+
+def test_post_json_value_error(monkeypatch) -> None:
+    def boom(_request, timeout=45):
+        raise ValueError("unknown url type: 'bogus'")
+
+    monkeypatch.setattr("steerdeck.llm.urllib.request.urlopen", boom)
+    with pytest.raises(SidecarResponseError, match="unknown url type"):
+        post_json("http://example.test", {}, {})
+
+
+def test_unknown_sidecar_backend_is_setup_error(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(SidecarSetupError, match="Unknown sidecar backend"):
+        resolve_llm_provider("not-a-backend")
+    with pytest.raises(SidecarSetupError, match="Unknown sidecar backend"):
+        build_sidecar("not-a-backend")
+
+
+def test_cli_unknown_sidecar_exits_cleanly(demo_session, monkeypatch, capsys) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    code = main(
+        [
+            "steer",
+            str(demo_session["transcript"]),
+            "--sidecar",
+            "not-a-backend",
+            "--directive",
+            "keep duckdb",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "Unknown sidecar backend" in captured.err
+    assert "Traceback" not in captured.err
+
+
 def test_post_json_invalid_json_body(monkeypatch) -> None:
     class _Resp:
         def __enter__(self):
@@ -162,6 +224,12 @@ def test_cli_steer_exits_cleanly_on_sidecar_http_error(demo_session, monkeypatch
     assert "Traceback" not in captured.err
 
 
+def _fast_watch(app: DeckApp) -> None:
+    app._backoff_schedule = (0.05, 0.08, 0.12, 0.16, 0.2)
+    app._backoff_index = 0
+    app._poll = 0.05
+
+
 def test_watcher_survives_supervisor_failure_and_retries(demo_session: dict[str, Path]) -> None:
     adapter = ClaudeCodeAdapter()
     ref = adapter.resolve(demo_session["transcript"])
@@ -169,8 +237,8 @@ def test_watcher_survives_supervisor_failure_and_retries(demo_session: dict[str,
     BoomSupervisor.calls = 0
     OkSupervisor.calls = 0
     app = DeckApp(adapter, ref, store, MockSidecar(), demo=True, supervisor=BoomSupervisor())  # type: ignore[arg-type]
-    app._poll = 0.05
-    original = app._fingerprint
+    _fast_watch(app)
+    original_supervised = app._supervised_fingerprint
     thread = threading.Thread(target=app.watch_loop, name="watch-test", daemon=True)
     thread.start()
     try:
@@ -180,18 +248,64 @@ def test_watcher_survives_supervisor_failure_and_retries(demo_session: dict[str,
         while BoomSupervisor.calls == 0 and time.time() < deadline:
             time.sleep(0.05)
         assert BoomSupervisor.calls >= 1
+        deadline = time.time() + 1
+        while app._poll < app._backoff_schedule[1] and time.time() < deadline:
+            time.sleep(0.02)
         assert thread.is_alive()
-        assert app._fingerprint == original
+        assert app._supervised_fingerprint == original_supervised
+        assert app._poll >= app._backoff_schedule[1]
         app.supervisor = OkSupervisor()  # type: ignore[assignment]
         deadline = time.time() + 2
         while OkSupervisor.calls == 0 and time.time() < deadline:
             time.sleep(0.05)
         assert OkSupervisor.calls >= 1
-        assert app._fingerprint != original
+        assert app._supervised_fingerprint != original_supervised
+        assert app._supervised_fingerprint == app._fingerprint
+        assert app._poll == app._backoff_schedule[0]
         assert thread.is_alive()
     finally:
         app.stop()
         thread.join(timeout=2)
+
+
+def test_dashboard_refresh_does_not_cancel_supervisor_retry(demo_session: dict[str, Path]) -> None:
+    adapter = ClaudeCodeAdapter()
+    ref = adapter.resolve(demo_session["transcript"])
+    store = SteeringStore(demo_session["workspace"] / ".steerdeck", ref.session_id, MockSidecar())
+    BoomSupervisor.calls = 0
+    OkSupervisor.calls = 0
+    app = DeckApp(adapter, ref, store, MockSidecar(), demo=True, supervisor=BoomSupervisor())  # type: ignore[arg-type]
+    _fast_watch(app)
+    httpd = serve(app, "127.0.0.1", 0)
+    http_thread = threading.Thread(target=httpd.serve_forever, name="httpd-watch", daemon=True)
+    http_thread.start()
+    host, port = httpd.server_address[:2]
+    try:
+        with demo_session["errors"].open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"type": "assistant", "message": {"content": "dashboard still open"}}) + "\n")
+        deadline = time.time() + 2
+        while BoomSupervisor.calls == 0 and time.time() < deadline:
+            time.sleep(0.05)
+        assert BoomSupervisor.calls >= 1
+        failed_supervised = app._supervised_fingerprint
+        conn = HTTPConnection(host, port, timeout=5)
+        conn.request("GET", "/api/state")
+        state = conn.getresponse()
+        assert state.status == 200
+        state.read()
+        assert app._supervised_fingerprint == failed_supervised
+        assert app._fingerprint != failed_supervised
+        app.supervisor = OkSupervisor()  # type: ignore[assignment]
+        deadline = time.time() + 2
+        while OkSupervisor.calls == 0 and time.time() < deadline:
+            time.sleep(0.05)
+        assert OkSupervisor.calls >= 1
+        assert app._supervised_fingerprint == app._fingerprint
+        assert app._supervised_fingerprint != failed_supervised
+    finally:
+        app.stop()
+        httpd.shutdown()
+        httpd.server_close()
 
 
 def test_clarify_status_is_not_pushback_and_never_withdrawn(tmp_path: Path, demo_session: dict[str, Path]) -> None:

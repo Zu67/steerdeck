@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -71,7 +72,7 @@ def resolve_llm_provider(explicit: str | None = None) -> str:
         if os.environ.get("OPENAI_API_KEY", "").strip():
             return "openai"
         raise SidecarSetupError(SETUP_MESSAGE)
-    raise ValueError(f"Unknown sidecar backend {name!r}. Use auto, anthropic, openai, or mock.")
+    raise SidecarSetupError(f"Unknown sidecar backend {name!r}. Use auto, anthropic, openai, or mock.")
 
 
 def anthropic_model() -> str:
@@ -132,10 +133,16 @@ def post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeou
         raise SidecarResponseError(f"Sidecar request failed: {exc.reason}") from exc
     except TimeoutError as exc:
         raise SidecarResponseError(f"Sidecar request timed out: {exc}") from exc
+    except http.client.HTTPException as exc:
+        raise SidecarResponseError(f"Sidecar HTTP error: {exc}") from exc
     except OSError as exc:
         raise SidecarResponseError(f"Sidecar request failed: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise SidecarResponseError(f"Sidecar returned non-UTF-8 body: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise SidecarResponseError(f"Sidecar returned invalid JSON: {exc}") from exc
+    except ValueError as exc:
+        raise SidecarResponseError(f"Sidecar request failed: {exc}") from exc
     except RuntimeError as exc:
         raise SidecarResponseError(f"Sidecar request failed: {exc}") from exc
     if not isinstance(data, dict):
@@ -194,7 +201,7 @@ def complete_chat(
                     headers[key.strip()] = value.strip()
         data = post_json(openai_url(), payload, headers)
         return str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
-    raise ValueError(f"Unknown LLM provider {provider!r}")
+    raise SidecarSetupError(f"Unknown LLM provider {provider!r}. Use anthropic or openai.")
 
 
 def extract_json_object(text: str) -> dict[str, Any] | None:
