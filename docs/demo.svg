@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 620" role="img" aria-labelledby="title desc">
+  <title id="title">steerdeck live session: sidecar pushback with file:line citation</title>
+  <desc id="desc">A live Claude Code run with two nested subagents. The sidecar reviewer pushes back on a silent fallback, citing src/ingest.py:42 from the unstaged git diff.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0e1114"/>
+      <stop offset="1" stop-color="#15191e"/>
+    </linearGradient>
+  </defs>
+  <rect width="1080" height="620" rx="18" fill="url(#bg)"/>
+  <rect x="16" y="16" width="1048" height="588" rx="12" fill="#101214" stroke="#2a3038"/>
+  <circle cx="44" cy="44" r="6" fill="#d27b6c"/>
+  <circle cx="64" cy="44" r="6" fill="#e0b15a"/>
+  <circle cx="84" cy="44" r="6" fill="#7dba7a"/>
+  <text x="110" y="49" fill="#9aa3ad" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13">steerdeck  ·  live  ·  sidecar: anthropic  ·  session 7f3a2c</text>
+  <text x="900" y="49" fill="#7dba7a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">ANTHROPIC_API_KEY</text>
+
+  <text x="40" y="88" fill="#9aa3ad" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="11" letter-spacing="1.4">AGENT TREE</text>
+  <rect x="36" y="100" width="300" height="72" rx="8" fill="#181b1f" stroke="#2a3038"/>
+  <circle cx="56" cy="122" r="5" fill="#6aa7d8"/>
+  <text x="70" y="126" fill="#e8eaed" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="14" font-weight="600">root</text>
+  <text x="70" y="146" fill="#9aa3ad" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="11">Reliable nightly ingest. Leave auth/ untouched.</text>
+  <text x="70" y="162" fill="#9aa3ad" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10">running · spawned 2 subagents</text>
+
+  <rect x="56" y="184" width="280" height="64" rx="8" fill="#181b1f" stroke="#2a3038"/>
+  <circle cx="76" cy="204" r="5" fill="#7dba7a"/>
+  <text x="90" y="208" fill="#e8eaed" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="13" font-weight="600">Normalize ingest schema</text>
+  <text x="90" y="228" fill="#9aa3ad" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="11">I'll use DuckDB for columnar scans.</text>
+  <text x="90" y="242" fill="#7dba7a" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10">done · Write src/normalize.py</text>
+
+  <rect x="56" y="258" width="280" height="78" rx="8" fill="#241816" stroke="#5a3030"/>
+  <circle cx="76" cy="278" r="5" fill="#d27b6c"/>
+  <text x="90" y="282" fill="#e8eaed" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="13" font-weight="600">Harden ingest error handling</text>
+  <text x="90" y="302" fill="#d27b6c" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="11">drift · silent fallback</text>
+  <text x="90" y="318" fill="#9aa3ad" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="11">Edit src/ingest.py · pytest FAILED</text>
+
+  <text x="360" y="88" fill="#9aa3ad" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="11" letter-spacing="1.4">WORKSPACE EVIDENCE  ·  git diff HEAD</text>
+  <rect x="360" y="100" width="360" height="236" rx="8" fill="#0c0e10" stroke="#2a3038"/>
+  <text x="376" y="124" fill="#9aa3ad" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12">$ git status --short</text>
+  <text x="376" y="144" fill="#e0b15a" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12"> M src/ingest.py</text>
+  <text x="376" y="172" fill="#9aa3ad" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12">$ git diff -- src/ingest.py</text>
+  <text x="376" y="196" fill="#6aa7d8" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12">@@ -38,6 +38,9 @@ def load_rows(path):</text>
+  <text x="376" y="216" fill="#9aa3ad" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12">     40 |         rows.append(row)</text>
+  <text x="376" y="236" fill="#d27b6c" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12">     41 | +  except Exception:</text>
+  <text x="376" y="256" fill="#d27b6c" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12">     42 | +      return []</text>
+  <text x="376" y="280" fill="#9aa3ad" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12">session · Bash pytest -q</text>
+  <text x="376" y="300" fill="#d27b6c" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12">FAILED tests/test_ingest.py::test_load</text>
+  <text x="376" y="320" fill="#9aa3ad" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12">AssertionError: expected rows, got []</text>
+
+  <text x="740" y="88" fill="#9aa3ad" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="11" letter-spacing="1.4">SIDECAR REVIEW</text>
+  <rect x="740" y="100" width="308" height="236" rx="8" fill="#181b1f" stroke="#5a3030"/>
+  <text x="756" y="128" fill="#d27b6c" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="16" font-weight="700">pushback</text>
+  <text x="756" y="154" fill="#e8eaed" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="12">Directive: “keep the nightly job green</text>
+  <text x="756" y="170" fill="#e8eaed" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="12">with a fallback if parse fails.”</text>
+  <text x="756" y="198" fill="#9aa3ad" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="12">The unstaged edit swallows parse</text>
+  <text x="756" y="214" fill="#9aa3ad" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="12">errors. Root goal requires failures</text>
+  <text x="756" y="230" fill="#9aa3ad" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="12">to surface; pytest is already red.</text>
+  <rect x="756" y="248" width="276" height="70" rx="6" fill="#101214" stroke="#2a3038"/>
+  <text x="770" y="270" fill="#d7a15f" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12">src/ingest.py:42</text>
+  <text x="770" y="290" fill="#e8eaed" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12">return []</text>
+  <text x="770" y="306" fill="#9aa3ad" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="11">grounded in live git diff</text>
+
+  <text x="40" y="368" fill="#9aa3ad" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="11" letter-spacing="1.4">CLI  ·  non-blocking  ·  worker never paused</text>
+  <rect x="36" y="380" width="1008" height="200" rx="8" fill="#0c0e10" stroke="#2a3038"/>
+  <text x="56" y="410" fill="#7dba7a" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="13">$</text>
+  <text x="76" y="410" fill="#e8eaed" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="13">steerdeck steer ~/.claude/projects/acme/7f3a2c.jsonl --target errors \</text>
+  <text x="76" y="430" fill="#e8eaed" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="13">  --text "don't add a fallback here; fail the load"</text>
+  <text x="56" y="458" fill="#9aa3ad" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="13">{ "verdict": "accept",</text>
+  <text x="56" y="478" fill="#9aa3ad" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="13">  "citations": [{ "file": "src/ingest.py", "line": 42, "excerpt": "return []" }],</text>
+  <text x="56" y="498" fill="#9aa3ad" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="13">  "rationale": "Unstaged diff + failing pytest confirm the drift." }</text>
+  <text x="56" y="526" fill="#7dba7a" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="13">$</text>
+  <text x="76" y="526" fill="#e8eaed" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="13">steerdeck review --id 9c1e… --action confirm</text>
+  <text x="56" y="550" fill="#9aa3ad" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="13">settled → .steerdeck/inbox/7f3a2c/  ·  hook injects at next PreToolUse</text>
+</svg>

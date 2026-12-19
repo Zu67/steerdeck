@@ -13,7 +13,22 @@ def test_inspect_steer_review_json(demo_session: dict[str, Path], capsys) -> Non
     assert snapshot["tree"]["root"]["children"]
     assert any(alert["level"] == "drift" for alert in snapshot["alerts"])
 
-    assert main(["steer", session, "--target", "errors", "--directive", "don't add a fallback here", "--json"]) == 0
+    assert (
+        main(
+            [
+                "steer",
+                session,
+                "--target",
+                "errors",
+                "--directive",
+                "don't add a fallback here",
+                "--json",
+                "--sidecar",
+                "mock",
+            ]
+        )
+        == 0
+    )
     directive = json.loads(capsys.readouterr().out)
     assert directive["review"]["verdict"] == "accept"
 
@@ -97,3 +112,5 @@ def test_supervise_demo_once(tmp_path: Path, capsys) -> None:
     assert outcomes["no-silent-fallback"] == "auto_settled"
     assert outcomes["leave-auth"] == "escalated"
     assert payload["inbox"]
+    assert payload["mode"] == "offline-demo"
+    assert payload["sidecar"] == "mock"

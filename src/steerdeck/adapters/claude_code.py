@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from steerdeck.adapters.base import SessionAdapter
+from steerdeck.jsonl import clip_text, clip_tool_input, read_jsonl
 from steerdeck.models import AgentTranscript, NormalizedEvent, SessionBundle, SessionRef
 
-FILE_KEYS = ("file_path", "path", "filePath", "notebook_path", "target_file")
-SPAWN_TOOLS = {"Agent", "Task"}
-WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+FILE_KEYS = ("file_path", "path", "filePath", "notebook_path", "target_file", "targetFile")
+SPAWN_TOOLS = {"Agent", "Task", "TaskCreate", "TaskUpdate"}
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "StrReplace"}
 READ_TOOLS = {"Read", "Grep", "Glob"}
+MAX_EVENT_TEXT = 8000
 
 
 def default_claude_root() -> Path:
@@ -21,31 +23,6 @@ def default_claude_root() -> Path:
     if config:
         return Path(config) / "projects"
     return Path.home() / ".claude" / "projects"
-
-
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
-    """Read an append-only JSONL transcript, tolerating a partial last line."""
-    if not path.exists():
-        return []
-    raw = path.read_bytes()
-    text = raw.decode("utf-8", errors="replace")
-    records: list[dict[str, Any]] = []
-    lines = text.splitlines()
-    ends_with_newline = text.endswith("\n") or text.endswith("\r\n")
-    for index, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        try:
-            obj = json.loads(stripped)
-        except json.JSONDecodeError:
-            # A live file can end mid-record; skip only that trailing fragment.
-            if index == len(lines) - 1 and not ends_with_newline:
-                continue
-            continue
-        if isinstance(obj, dict):
-            records.append(obj)
-    return records
 
 
 def _content_blocks(message: Any) -> list[Any]:
@@ -72,6 +49,8 @@ def _text_from_content(content: Any) -> str:
                     parts.append(str(block["text"]))
                 elif block.get("type") == "tool_result":
                     parts.append(_text_from_content(block.get("content")))
+                elif block.get("content"):
+                    parts.append(_text_from_content(block.get("content")))
         return "\n".join(part for part in parts if part)
     if isinstance(content, dict):
         return str(content.get("text") or content.get("content") or "")
@@ -84,13 +63,21 @@ def _file_paths(tool_input: dict[str, Any]) -> list[str]:
         value = tool_input.get(key)
         if isinstance(value, str) and value:
             paths.append(value)
+    edits = tool_input.get("edits")
+    if isinstance(edits, list):
+        for edit in edits:
+            if isinstance(edit, dict):
+                for key in FILE_KEYS:
+                    value = edit.get(key)
+                    if isinstance(value, str) and value and value not in paths:
+                        paths.append(value)
     return paths
 
 
 def _is_human_prompt(record: dict[str, Any]) -> bool:
-    if record.get("type") != "user" or record.get("isMeta"):
+    if record.get("type") not in {"user", "human"} or record.get("isMeta"):
         return False
-    message = record.get("message") or {}
+    message = record.get("message") or record
     content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, str):
         return bool(content.strip())
@@ -106,33 +93,58 @@ def _is_human_prompt(record: dict[str, Any]) -> bool:
     return False
 
 
+def _event_meta(record: dict[str, Any], node_id: str) -> dict[str, Any]:
+    return {
+        "parent_uuid": str(record["parentUuid"]) if record.get("parentUuid") else None,
+        "session_id": str(record["sessionId"]) if record.get("sessionId") else None,
+        "is_sidechain": bool(record.get("isSidechain")),
+        "uuid": str(record["uuid"]) if record.get("uuid") else None,
+        "node_id": node_id,
+        "ts": record.get("timestamp"),
+    }
+
+
 def events_from_records(records: list[dict[str, Any]], node_id: str) -> list[NormalizedEvent]:
     events: list[NormalizedEvent] = []
+    tool_names: dict[str, str] = {}
+    tool_inputs: dict[str, dict[str, Any]] = {}
     for record in records:
-        ts = record.get("timestamp")
-        rtype = record.get("type")
-        if rtype == "user":
+        rtype = record.get("type") or record.get("role")
+        meta = _event_meta(record, node_id)
+        if rtype in {"user", "human"}:
             if _is_human_prompt(record):
-                text = _text_from_content((record.get("message") or {}).get("content"))
-                events.append(NormalizedEvent(ts=ts, node_id=node_id, kind="prompt", text=text))
-                continue
-            message = record.get("message") or {}
-            for block in _content_blocks(message):
-                if not isinstance(block, dict) or block.get("type") != "tool_result":
-                    continue
+                text = _text_from_content((record.get("message") or record).get("content"))
                 events.append(
                     NormalizedEvent(
-                        ts=ts,
-                        node_id=node_id,
+                        kind="prompt",
+                        text=clip_text(text, MAX_EVENT_TEXT),
+                        **meta,
+                    )
+                )
+                continue
+            message = record.get("message") or record
+            for block in _content_blocks(message):
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") != "tool_result" and not block.get("tool_use_id"):
+                    continue
+                tool_use_id = block.get("tool_use_id") or block.get("toolUseId")
+                tool_name = tool_names.get(str(tool_use_id or ""), None)
+                events.append(
+                    NormalizedEvent(
                         kind="tool_result",
-                        text=_text_from_content(block.get("content")),
-                        tool_use_id=block.get("tool_use_id"),
-                        is_error=bool(block.get("is_error")),
+                        text=clip_text(_text_from_content(block.get("content")), MAX_EVENT_TEXT),
+                        tool_use_id=str(tool_use_id) if tool_use_id else None,
+                        tool_name=tool_name,
+                        tool_input=tool_inputs.get(str(tool_use_id or ""), {}),
+                        is_error=bool(block.get("is_error") or block.get("isError")),
+                        file_paths=_file_paths(tool_inputs.get(str(tool_use_id or ""), {})),
+                        **meta,
                     )
                 )
             continue
-        if rtype == "assistant":
-            message = record.get("message") or {}
+        if rtype in {"assistant", "ai"}:
+            message = record.get("message") or record
             stop_reason = message.get("stop_reason") if isinstance(message, dict) else None
             for block in _content_blocks(message):
                 if not isinstance(block, dict):
@@ -141,44 +153,60 @@ def events_from_records(records: list[dict[str, Any]], node_id: str) -> list[Nor
                 if btype == "text" and block.get("text"):
                     events.append(
                         NormalizedEvent(
-                            ts=ts,
-                            node_id=node_id,
                             kind="text",
-                            text=str(block["text"]),
+                            text=clip_text(str(block["text"]), MAX_EVENT_TEXT),
                             stop_reason=stop_reason,
+                            **meta,
                         )
                     )
-                elif btype == "thinking" and block.get("thinking"):
+                elif btype == "thinking" and (block.get("thinking") or block.get("text")):
                     events.append(
                         NormalizedEvent(
-                            ts=ts,
-                            node_id=node_id,
                             kind="thinking",
-                            text=str(block["thinking"]),
+                            text=clip_text(str(block.get("thinking") or block.get("text")), MAX_EVENT_TEXT),
+                            **meta,
                         )
                     )
-                elif btype == "tool_use":
+                elif btype in {"tool_use", "tool_call"}:
                     tool_input = block.get("input") if isinstance(block.get("input"), dict) else {}
-                    name = str(block.get("name") or "")
+                    if not tool_input and isinstance(block.get("arguments"), dict):
+                        tool_input = block["arguments"]
+                    tool_input = clip_tool_input(tool_input)
+                    name = str(block.get("name") or block.get("tool") or "")
                     kind = "spawn" if name in SPAWN_TOOLS else "tool_call"
+                    tool_id = block.get("id") or block.get("tool_use_id")
+                    if tool_id:
+                        tool_names[str(tool_id)] = name
+                        tool_inputs[str(tool_id)] = tool_input
                     events.append(
                         NormalizedEvent(
-                            ts=ts,
-                            node_id=node_id,
                             kind=kind,
-                            text=_spawn_text(tool_input) if kind == "spawn" else "",
+                            text=clip_text(_spawn_text(tool_input), MAX_EVENT_TEXT) if kind == "spawn" else "",
                             tool_name=name,
                             tool_input=tool_input,
-                            tool_use_id=block.get("id"),
+                            tool_use_id=str(tool_id) if tool_id else None,
                             file_paths=_file_paths(tool_input),
-                            spawn_tool_use_id=block.get("id") if kind == "spawn" else None,
+                            spawn_tool_use_id=str(tool_id) if kind == "spawn" and tool_id else None,
                             stop_reason=stop_reason,
+                            **meta,
                         )
                     )
             continue
         if rtype == "system" and record.get("subtype") == "compact_boundary":
+            events.append(NormalizedEvent(kind="status", text="context compacted", **meta))
+            continue
+        # Bare tool_result records (some exporters flatten them).
+        if rtype in {"tool_result", "tool"}:
+            tool_use_id = record.get("tool_use_id") or record.get("toolUseId")
             events.append(
-                NormalizedEvent(ts=ts, node_id=node_id, kind="status", text="context compacted")
+                NormalizedEvent(
+                    kind="tool_result",
+                    text=clip_text(_text_from_content(record.get("content") or record.get("output")), MAX_EVENT_TEXT),
+                    tool_use_id=str(tool_use_id) if tool_use_id else None,
+                    tool_name=str(record.get("name") or tool_names.get(str(tool_use_id or ""), "") or "") or None,
+                    is_error=bool(record.get("is_error") or record.get("isError")),
+                    **meta,
+                )
             )
     return events
 
@@ -188,6 +216,7 @@ def _spawn_text(tool_input: dict[str, Any]) -> str:
         tool_input.get("prompt")
         or tool_input.get("description")
         or tool_input.get("task")
+        or tool_input.get("instruction")
         or ""
     )
 
@@ -202,7 +231,7 @@ def _first_cwd(records: list[dict[str, Any]]) -> str | None:
 
 def _session_id_from_path(path: Path, records: list[dict[str, Any]]) -> str:
     for record in records:
-        sid = record.get("sessionId")
+        sid = record.get("sessionId") or record.get("session_id")
         if isinstance(sid, str) and sid:
             return sid
     return path.stem
@@ -219,13 +248,24 @@ def _load_meta(path: Path) -> dict[str, Any]:
 
 
 def _subagent_files(session_jsonl: Path) -> list[tuple[Path, Path]]:
-    folder = session_jsonl.with_suffix("") / "subagents"
+    """Find nested subagent transcripts, including files that appear mid-run."""
+    folders = [
+        session_jsonl.with_suffix("") / "subagents",
+        session_jsonl.parent / session_jsonl.stem / "subagents",
+        session_jsonl.parent / "subagents",
+    ]
     found: list[tuple[Path, Path]] = []
-    if not folder.exists():
-        return found
-    for jsonl in sorted(folder.rglob("agent-*.jsonl")):
-        meta = jsonl.with_name(jsonl.stem + ".meta.json")
-        found.append((jsonl, meta))
+    seen: set[Path] = set()
+    for folder in folders:
+        if not folder.exists():
+            continue
+        for jsonl in sorted(folder.rglob("agent-*.jsonl")):
+            resolved = jsonl.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            meta = jsonl.with_name(jsonl.stem + ".meta.json")
+            found.append((jsonl, meta))
     return found
 
 
@@ -234,6 +274,21 @@ def _agent_id_from_file(path: Path) -> str:
     if stem.startswith("agent-"):
         return stem[len("agent-") :]
     return stem
+
+
+def _split_sidechains(
+    records: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Pull isSidechain records out of a parent JSONL into per-agent buckets."""
+    root: list[dict[str, Any]] = []
+    sidechains: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        agent_id = record.get("agentId") or record.get("agent_id")
+        if record.get("isSidechain") and isinstance(agent_id, str) and agent_id and agent_id != "root":
+            sidechains.setdefault(agent_id, []).append(record)
+        else:
+            root.append(record)
+    return root, sidechains
 
 
 class ClaudeCodeAdapter(SessionAdapter):
@@ -249,7 +304,7 @@ class ClaudeCodeAdapter(SessionAdapter):
         for jsonl in sorted(base.rglob("*.jsonl")):
             if jsonl.parent.name == "subagents" or "subagents" in jsonl.parts:
                 continue
-            if jsonl.name == "journal.jsonl":
+            if jsonl.name in {"journal.jsonl", "debug.jsonl"}:
                 continue
             try:
                 refs.append(self.resolve(jsonl))
@@ -261,11 +316,7 @@ class ClaudeCodeAdapter(SessionAdapter):
     def resolve(self, target: Path) -> SessionRef:
         path = Path(target).expanduser().resolve()
         if path.is_dir():
-            candidates = [
-                child
-                for child in path.glob("*.jsonl")
-                if child.is_file() and "subagents" not in child.parts
-            ]
+            candidates = [child for child in path.glob("*.jsonl") if child.is_file() and "subagents" not in child.parts]
             if not candidates:
                 nested = list(path.rglob("*.jsonl"))
                 candidates = [c for c in nested if "subagents" not in c.parts]
@@ -289,7 +340,8 @@ class ClaudeCodeAdapter(SessionAdapter):
         path = Path(ref.path)
         records = read_jsonl(path)
         cwd = _first_cwd(records) or ref.cwd
-        root_events = events_from_records(records, "root")
+        root_records, inline_sidechains = _split_sidechains(records)
+        root_events = events_from_records(root_records, "root")
         root_prompt = next((event.text for event in root_events if event.kind == "prompt"), "")
         agents = [
             AgentTranscript(
@@ -305,22 +357,20 @@ class ClaudeCodeAdapter(SessionAdapter):
             )
         ]
         spawn_by_tool = {
-            event.tool_use_id: event
-            for event in root_events
-            if event.kind == "spawn" and event.tool_use_id
+            event.tool_use_id: event for event in root_events if event.kind == "spawn" and event.tool_use_id
         }
         loaded: dict[str, AgentTranscript] = {}
-        pending_parent: dict[str, str | None] = {}
         for jsonl, meta_path in _subagent_files(path):
             meta = _load_meta(meta_path)
             agent_id = str(meta.get("agentId") or _agent_id_from_file(jsonl))
             child_records = read_jsonl(jsonl)
-            events = events_from_records(child_records, agent_id)
+            extra = inline_sidechains.pop(agent_id, [])
+            events = events_from_records([*extra, *child_records], agent_id)
             prompt = next((event.text for event in events if event.kind == "prompt"), "")
-            tool_use_id = meta.get("toolUseId")
+            tool_use_id = meta.get("toolUseId") or meta.get("tool_use_id")
             if not prompt and tool_use_id and tool_use_id in spawn_by_tool:
                 prompt = spawn_by_tool[tool_use_id].text
-            parent_agent = meta.get("parentAgentId")
+            parent_agent = meta.get("parentAgentId") or meta.get("parent_agent_id")
             parent_id = str(parent_agent) if parent_agent else "root"
             name = str(meta.get("description") or meta.get("agentType") or agent_id)
             transcript = AgentTranscript(
@@ -336,15 +386,29 @@ class ClaudeCodeAdapter(SessionAdapter):
                 tool_use_id=str(tool_use_id) if tool_use_id else None,
             )
             loaded[agent_id] = transcript
-            pending_parent[agent_id] = parent_id
             for event in events:
                 if event.kind == "spawn" and event.tool_use_id:
                     spawn_by_tool[event.tool_use_id] = event
-        # Nested spawns may be linked only by toolUseId when parentAgentId is absent.
+        # Sidechain records that never got a subagents/*.jsonl file still form a node.
+        for agent_id, child_records in inline_sidechains.items():
+            if agent_id in loaded:
+                loaded[agent_id].events.extend(events_from_records(child_records, agent_id))
+                continue
+            events = events_from_records(child_records, agent_id)
+            prompt = next((event.text for event in events if event.kind == "prompt"), "")
+            loaded[agent_id] = AgentTranscript(
+                node_id=agent_id,
+                parent_id="root",
+                name=agent_id,
+                agent_type="subagent",
+                spawn_depth=1,
+                finished=_looks_finished(events, False),
+                prompt=prompt,
+                events=events,
+                path=str(path),
+            )
         tool_to_agent = {
-            transcript.tool_use_id: transcript.node_id
-            for transcript in loaded.values()
-            if transcript.tool_use_id
+            transcript.tool_use_id: transcript.node_id for transcript in loaded.values() if transcript.tool_use_id
         }
         for transcript in loaded.values():
             if transcript.parent_id and transcript.parent_id != "root":
@@ -354,8 +418,7 @@ class ClaudeCodeAdapter(SessionAdapter):
                     if parent.node_id == transcript.node_id:
                         continue
                     if any(
-                        event.kind == "spawn" and event.tool_use_id == transcript.tool_use_id
-                        for event in parent.events
+                        event.kind == "spawn" and event.tool_use_id == transcript.tool_use_id for event in parent.events
                     ):
                         transcript.parent_id = parent.node_id
                         break
@@ -387,6 +450,8 @@ class ClaudeCodeAdapter(SessionAdapter):
     def fingerprint(self, ref: SessionRef) -> str:
         path = Path(ref.path)
         parts = [_stat_token(path)]
+        sub_dir = path.with_suffix("") / "subagents"
+        parts.append(_stat_token(sub_dir) if sub_dir.exists() else f"{sub_dir}:missing")
         for jsonl, meta in _subagent_files(path):
             parts.append(_stat_token(jsonl))
             parts.append(_stat_token(meta))

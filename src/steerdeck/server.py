@@ -169,9 +169,7 @@ def _make_handler(app: DeckApp) -> type[BaseHTTPRequestHandler]:
                     directive = app.store.confirm(directive_id)
                     from steerdeck.supervisor import SupervisorLog
 
-                    SupervisorLog(app.store.state_dir, app.ref.session_id).mark_outcome(
-                        directive_id, "human_confirmed"
-                    )
+                    SupervisorLog(app.store.state_dir, app.ref.session_id).mark_outcome(directive_id, "human_confirmed")
                     app._broadcast()
                     self._json(200, directive.to_dict())
                     return
@@ -180,9 +178,7 @@ def _make_handler(app: DeckApp) -> type[BaseHTTPRequestHandler]:
                     directive = app.store.withdraw(directive_id)
                     from steerdeck.supervisor import SupervisorLog
 
-                    SupervisorLog(app.store.state_dir, app.ref.session_id).mark_outcome(
-                        directive_id, "human_withdrawn"
-                    )
+                    SupervisorLog(app.store.state_dir, app.ref.session_id).mark_outcome(directive_id, "human_withdrawn")
                     app._broadcast()
                     self._json(200, directive.to_dict())
                     return

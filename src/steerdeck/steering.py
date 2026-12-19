@@ -8,8 +8,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 
-from steerdeck.models import Directive, ReviewResult, TreeOfIntent
-from steerdeck.sidecar import Sidecar, gather_files
+from steerdeck.models import Citation, Directive, Evidence, ReviewResult, TreeOfIntent
+from steerdeck.sidecar import Sidecar
+from steerdeck.workspace import collect_evidence
 
 
 def utcnow() -> str:
@@ -17,7 +18,7 @@ def utcnow() -> str:
 
 
 class SteeringStore:
-    def __init__(self, state_dir: Path, session_id: str, sidecar: Sidecar) -> None:
+    def __init__(self, state_dir: Path, session_id: str, sidecar: Sidecar | None = None) -> None:
         self.state_dir = Path(state_dir)
         self.session_id = session_id
         self.sidecar = sidecar
@@ -53,8 +54,12 @@ class SteeringStore:
         target = tree.find(target_node_id)
         if target is None:
             raise KeyError(f"Unknown target node {target_node_id}")
-        files = gather_files(tree, target)
-        review = self.sidecar.review(text, target, tree, files)
+        if self.sidecar is None:
+            from steerdeck.sidecar import build_sidecar
+
+            self.sidecar = build_sidecar()
+        evidence = collect_evidence(tree, target, text)
+        review = self.sidecar.review(text, target, tree, evidence.files, evidence=evidence)
         status = "accepted" if review.verdict == "accept" else "pushback"
         directive = Directive(
             id=uuid.uuid4().hex[:12],
@@ -192,11 +197,25 @@ class SteeringStore:
             review = None
             if isinstance(item.get("review"), dict):
                 review_data = item["review"]
-                from steerdeck.models import Evidence
-
+                citations = []
+                for item_c in review_data.get("citations") or []:
+                    if not isinstance(item_c, dict):
+                        continue
+                    line_raw = item_c.get("line")
+                    try:
+                        line = int(line_raw) if line_raw is not None and str(line_raw).strip() != "" else None
+                    except (TypeError, ValueError):
+                        line = None
+                    citations.append(
+                        Citation(
+                            file=str(item_c.get("file") or ""),
+                            line=line,
+                            excerpt=str(item_c.get("excerpt") or ""),
+                        )
+                    )
                 review = ReviewResult(
                     verdict=review_data.get("verdict") or "accept",
-                    argument=review_data.get("argument") or "",
+                    argument=review_data.get("argument") or review_data.get("rationale") or "",
                     evidence=[
                         Evidence(
                             kind=e.get("kind") or "note",
@@ -206,7 +225,9 @@ class SteeringStore:
                         for e in review_data.get("evidence") or []
                         if isinstance(e, dict)
                     ],
-                    suggested_revision=review_data.get("suggested_revision"),
+                    citations=citations,
+                    suggested_revision=review_data.get("suggested_revision") or review_data.get("suggested_directive"),
+                    suggested_directive=review_data.get("suggested_directive") or review_data.get("suggested_revision"),
                     backend=review_data.get("backend") or "mock",
                 )
             directive = Directive(

@@ -54,6 +54,4 @@ def test_supervisor_escalates_sidecar_pushback(tmp_path: Path) -> None:
     directive = store.get(debate.directive_id)
     assert directive.status == "pushback"
     assert directive.escalated is True
-    assert store.inbox_payloads() == [] or all(
-        "SQLite" not in item["instruction"] for item in store.inbox_payloads()
-    )
+    assert store.inbox_payloads() == [] or all("SQLite" not in item["instruction"] for item in store.inbox_payloads())

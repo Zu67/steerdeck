@@ -135,8 +135,14 @@ function renderReview(directive) {
   const evidence = (review.evidence || [])
     .map((item) => `<div class="evidence"><span>${escapeHtml(item.kind)}</span> ${escapeHtml(item.ref)}<br>${escapeHtml(item.quote)}</div>`)
     .join("");
-  const revision = review.suggested_revision
-    ? `<p class="muted">Suggested revision: ${escapeHtml(review.suggested_revision)}</p>`
+  const citations = (review.citations || [])
+    .map((item) => {
+      const loc = item.line != null ? `${item.file}:${item.line}` : item.file;
+      return `<div class="citation"><span class="loc">${escapeHtml(loc)}</span>\n${escapeHtml(item.excerpt || "")}</div>`;
+    })
+    .join("");
+  const revision = review.suggested_directive || review.suggested_revision
+    ? `<p class="muted">Suggested directive: ${escapeHtml(review.suggested_directive || review.suggested_revision)}</p>`
     : "";
   const actions = settled
     ? `<p class="settled-note">${directive.status === "settled" ? "Settled. The worker keeps running; the hook delivers this at the next safe point." : "Withdrawn."}</p>`
@@ -150,8 +156,8 @@ function renderReview(directive) {
     <strong>${escapeHtml(directive.status === "settled" ? "settled" : review.verdict)}</strong>
     ${needsEngineer ? `<span class="badge">needs engineer</span>` : ""}
     <p class="directive-text">${escapeHtml(directive.text)}</p>
-    <p>${escapeHtml(review.argument)}</p>
-    ${evidence}
+    <p>${escapeHtml(review.rationale || review.argument)}</p>
+    ${citations || evidence}
     ${revision}
     ${actions}
   `;
@@ -183,6 +189,12 @@ function applySnapshot(snapshot) {
   const tree = snapshot.tree;
   $("session-id").textContent = tree.session_id;
   $("sidecar").textContent = `sidecar: ${snapshot.sidecar}`;
+  const demoBanner = $("demo-banner");
+  if (demoBanner) {
+    demoBanner.classList.toggle("hidden", !snapshot.demo);
+  }
+  $("live").textContent = snapshot.demo ? "offline demo" : "live";
+  $("live").classList.toggle("demo", !!snapshot.demo);
   $("tree").innerHTML = renderTree(tree.root);
   $("tree").querySelectorAll(".node").forEach((button) => {
     button.onclick = () => {

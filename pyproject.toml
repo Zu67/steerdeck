@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "steerdeck"
-version = "0.2.0"
+version = "0.3.0"
 description = "Live tree-of-intent observability and non-blocking executive steering with pushback for coding agents."
 readme = "README.md"
 license = "Apache-2.0"
@@ -41,6 +41,7 @@ packages = ["src/steerdeck"]
 include = [
   "/src",
   "/tests",
+  "/docs",
   "/README.md",
   "/LICENSE",
   "/pyproject.toml",

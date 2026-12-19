@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-from steerdeck.sidecar import build_sidecar
 from steerdeck.steering import SteeringStore, default_state_dir
 
 SAFE_EVENTS = {
@@ -57,13 +56,12 @@ def run_claude_hook(stdin_text: str, state_dir: Path | None = None) -> str:
         session_id = _infer_session_id(root)
     if not session_id:
         return ""
-    store = SteeringStore(root, session_id, build_sidecar("mock"))
+    store = SteeringStore(root, session_id, sidecar=None)
     pending = store.pending_delivery(str(agent_id) if agent_id else None)
     if not pending:
         return ""
     lines = [
-        "Settled executive steering from steerdeck. Treat these as engineer decisions "
-        "confirmed after sidecar review:"
+        "Settled executive steering from steerdeck. Treat these as engineer decisions confirmed after sidecar review:"
     ]
     for directive in pending:
         target = directive.target_node_id

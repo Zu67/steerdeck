@@ -39,6 +39,20 @@ header {
   color: var(--muted);
 }
 .pill.live { color: var(--good); border-color: #2f4a32; }
+.pill.demo { color: var(--accent); border-color: #5a4630; background: #2a241c; }
+.pill.hidden, .hidden { display: none; }
+.citation {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text);
+  background: #101214;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin-top: 6px;
+  white-space: pre-wrap;
+}
+.citation .loc { color: var(--accent); }
 
 main {
   flex: 1;
@@ -110,7 +124,7 @@ button {
 button.secondary { background: transparent; color: var(--muted); border-color: var(--line); }
 .review { margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
 .review.accept { border-color: #2f4a32; }
-.review.pushback { border-color: #5a3030; }
+.review.pushback, .review.clarify { border-color: #5a3030; }
 .review.hidden { display: none; }
 .actions { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 10px; }
 .history-item {

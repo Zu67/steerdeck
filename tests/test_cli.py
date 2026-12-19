@@ -27,3 +27,23 @@ def test_hook_print_config(capsys) -> None:
     captured = capsys.readouterr()
     assert code == 0
     assert "PreToolUse" in captured.out
+
+
+def test_headless_demo_labels_offline_mode(tmp_path: Path, capsys) -> None:
+    code = main(["demo", "--headless", "--dir", str(tmp_path / "demo2")])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "OFFLINE DEMO MODE" in captured.out
+
+
+def test_serve_fails_fast_without_api_keys(demo_session: dict[str, Path], monkeypatch, capsys) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("STEERDECK_SIDECAR", raising=False)
+    monkeypatch.delenv("STEERDECK_REVIEWER", raising=False)
+    code = main(["serve", str(demo_session["transcript"]), "--no-browser"])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "ANTHROPIC_API_KEY" in captured.err
+    assert "--demo" in captured.err
+    assert "silently fall back" in captured.err or "canned regex" in captured.err

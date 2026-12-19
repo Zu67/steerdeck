@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from steerdeck.models import (
     AgentTranscript,
     Alert,
+    CommandObservation,
     Decision,
     FileTouch,
     IntentNode,
@@ -73,14 +74,14 @@ def _node_from_agent(agent: AgentTranscript, role: str) -> IntentNode:
     spawn_prompt = _clip(agent.prompt) if agent.prompt else None
     assumptions = _collect(agent.events, ASSUMPTION_RE)
     decisions = [
-        Decision(text=text, ts=ts, source="transcript")
-        for text, ts in _collect_with_ts(agent.events, DECISION_RE)
+        Decision(text=text, ts=ts, source="transcript") for text, ts in _collect_with_ts(agent.events, DECISION_RE)
     ]
     files = _files(agent.events)
     status = _status(agent)
     activity = _activity(agent.events)
     last_updated = next((event.ts for event in reversed(agent.events) if event.ts), None)
     alerts = _node_alerts(goal, decisions, files, agent.events)
+    observations = _observations(agent.events)
     return IntentNode(
         id=agent.node_id,
         parent_id=agent.parent_id,
@@ -96,6 +97,7 @@ def _node_from_agent(agent: AgentTranscript, role: str) -> IntentNode:
         alerts=alerts,
         last_updated=last_updated,
         spawn_prompt=spawn_prompt,
+        observations=observations,
     )
 
 
@@ -103,9 +105,7 @@ def _collect(events: list[NormalizedEvent], pattern: re.Pattern[str]) -> list[st
     return [text for text, _ts in _collect_with_ts(events, pattern)]
 
 
-def _collect_with_ts(
-    events: list[NormalizedEvent], pattern: re.Pattern[str]
-) -> list[tuple[str, str | None]]:
+def _collect_with_ts(events: list[NormalizedEvent], pattern: re.Pattern[str]) -> list[tuple[str, str | None]]:
     found: list[tuple[str, str | None]] = []
     seen: set[str] = set()
     for event in events:
@@ -138,6 +138,44 @@ def _files(events: list[NormalizedEvent]) -> list[FileTouch]:
                 order.append(path)
             latest[path] = FileTouch(path=path, action=action, ts=event.ts)
     return [latest[path] for path in order]
+
+
+def _observations(events: list[NormalizedEvent]) -> list[CommandObservation]:
+    found: list[CommandObservation] = []
+    pending: dict[str, NormalizedEvent] = {}
+    for event in events:
+        if event.kind == "tool_call" and event.tool_use_id:
+            pending[event.tool_use_id] = event
+        if event.kind != "tool_result":
+            continue
+        source = pending.get(event.tool_use_id or "")
+        tool = event.tool_name or (source.tool_name if source else None) or "tool"
+        command = ""
+        if source and source.tool_name == "Bash":
+            command = str(source.tool_input.get("command") or "")
+        elif tool == "Bash":
+            command = str(event.tool_input.get("command") or "")
+        output = event.text or ""
+        interesting = event.is_error or _looks_test_output(command, output, tool)
+        if not interesting and tool not in {"Bash", "pytest"}:
+            continue
+        if not output and not command:
+            continue
+        found.append(
+            CommandObservation(
+                tool=tool,
+                command=command,
+                output=_clip(output, 400),
+                is_error=event.is_error or "FAILED" in output or "error" in output.lower(),
+                ts=event.ts,
+            )
+        )
+    return found[-MAX_ITEMS:]
+
+
+def _looks_test_output(command: str, output: str, tool: str) -> bool:
+    blob = f"{command}\n{output}\n{tool}".lower()
+    return any(token in blob for token in ("pytest", "ruff", "unittest", "failed", "error", "traceback", "exit 1"))
 
 
 def _action_for(tool_name: str | None) -> str:
