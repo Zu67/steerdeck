@@ -18,6 +18,7 @@ from steerdeck.demo import (
 )
 from steerdeck.hooks import hook_config_snippet, run_claude_hook
 from steerdeck.intent import distill
+from steerdeck.llm import SidecarResponseError, SidecarSetupError
 from steerdeck.mcp_server import McpServer
 from steerdeck.policy import find_policy, load_policy
 from steerdeck.server import DeckApp, serve, wait_forever
@@ -47,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     serve_p.add_argument("--host", default="127.0.0.1")
     serve_p.add_argument("--port", type=int, default=8765)
     serve_p.add_argument("--no-browser", action="store_true")
-    serve_p.add_argument("--sidecar", default=None, help="mock | anthropic | openai")
+    _add_reviewer_flags(serve_p)
 
     tree_p = sub.add_parser("tree", help="Print the current tree of intent")
     tree_p.add_argument("session", nargs="?", help="Transcript path or session directory")
@@ -58,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     inspect_p.add_argument("session", nargs="?", help="Transcript path or session directory")
     inspect_p.add_argument("--session", dest="session_flag", default=None)
     inspect_p.add_argument("--adapter", default="claude-code")
-    inspect_p.add_argument("--sidecar", default=None)
+    _add_reviewer_flags(inspect_p)
     inspect_p.add_argument("--json", action="store_true", default=True)
 
     sessions_p = sub.add_parser("sessions", help="List discoverable sessions")
@@ -72,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     steer_p.add_argument("--text", default=None)
     steer_p.add_argument("--directive", default=None)
     steer_p.add_argument("--adapter", default="claude-code")
-    steer_p.add_argument("--sidecar", default=None)
+    _add_reviewer_flags(steer_p)
     steer_p.add_argument("--confirm", action="store_true", help="Settle immediately if accepted")
     steer_p.add_argument("--json", action="store_true")
 
@@ -83,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     review_p.add_argument("--action", required=True, choices=["confirm", "revise", "withdraw"])
     review_p.add_argument("--text", default=None)
     review_p.add_argument("--adapter", default="claude-code")
-    review_p.add_argument("--sidecar", default=None)
+    _add_reviewer_flags(review_p)
     review_p.add_argument("--json", action="store_true")
 
     supervise_p = sub.add_parser("supervise", help="Watch the tree and auto-steer against a taste policy")
@@ -94,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     supervise_p.add_argument("--once", action="store_true", help="Run one supervisor pass and exit")
     supervise_p.add_argument("--dir", type=Path, default=None)
     supervise_p.add_argument("--adapter", default="claude-code")
-    supervise_p.add_argument("--sidecar", default=None)
+    _add_reviewer_flags(supervise_p)
     supervise_p.add_argument("--host", default="127.0.0.1")
     supervise_p.add_argument("--port", type=int, default=8765)
     supervise_p.add_argument("--no-browser", action="store_true")
@@ -103,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     mcp_p = sub.add_parser("mcp", help="Run the stdio MCP server for agent clients")
     mcp_p.add_argument("--session", default=None)
     mcp_p.add_argument("--adapter", default="claude-code")
-    mcp_p.add_argument("--sidecar", default=None)
+    _add_reviewer_flags(mcp_p)
 
     inbox_p = sub.add_parser("inbox", help="Show settled steering directives")
     inbox_p.add_argument("--state-dir", type=Path, default=None)
@@ -115,30 +116,57 @@ def main(argv: list[str] | None = None) -> int:
     hook_sub.add_parser("print-config", help="Print a Claude Code settings snippet")
 
     args = parser.parse_args(argv)
-    if args.command == "demo":
-        return cmd_demo(args)
-    if args.command == "serve":
-        return cmd_serve(args)
-    if args.command == "tree":
-        return cmd_tree(args)
-    if args.command == "inspect":
-        return cmd_inspect(args)
-    if args.command == "sessions":
-        return cmd_sessions(args)
-    if args.command == "steer":
-        return cmd_steer(args)
-    if args.command == "review":
-        return cmd_review(args)
-    if args.command == "supervise":
-        return cmd_supervise(args)
-    if args.command == "mcp":
-        return cmd_mcp(args)
-    if args.command == "inbox":
-        return cmd_inbox(args)
-    if args.command == "hook":
-        return cmd_hook(args)
+    try:
+        if args.command == "demo":
+            return cmd_demo(args)
+        if args.command == "serve":
+            return cmd_serve(args)
+        if args.command == "tree":
+            return cmd_tree(args)
+        if args.command == "inspect":
+            return cmd_inspect(args)
+        if args.command == "sessions":
+            return cmd_sessions(args)
+        if args.command == "steer":
+            return cmd_steer(args)
+        if args.command == "review":
+            return cmd_review(args)
+        if args.command == "supervise":
+            return cmd_supervise(args)
+        if args.command == "mcp":
+            return cmd_mcp(args)
+        if args.command == "inbox":
+            return cmd_inbox(args)
+        if args.command == "hook":
+            return cmd_hook(args)
+    except SidecarSetupError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except SidecarResponseError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     parser.error("unknown command")
     return 2
+
+
+def _add_reviewer_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--sidecar",
+        default=None,
+        help="auto | anthropic | openai | mock. Default: auto-detect from API keys.",
+    )
+    parser.add_argument("--reviewer", default=None, help="Alias for --sidecar")
+    parser.add_argument(
+        "--mock",
+        action="store_true",
+        help="Force the offline regex sidecar (same as --sidecar mock / --demo)",
+    )
+
+
+def _sidecar_choice(args: argparse.Namespace) -> str | None:
+    if getattr(args, "mock", False):
+        return "mock"
+    return getattr(args, "reviewer", None) or getattr(args, "sidecar", None)
 
 
 def cmd_demo(args: argparse.Namespace) -> int:
@@ -160,7 +188,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
     httpd = serve(app, args.host, args.port)
     url = f"http://{args.host}:{args.port}/"
     print(f"steerdeck demo  {url}", flush=True)
-    print("Sidecar: mock (no API keys). Submit a directive from the dashboard.", flush=True)
+    print("OFFLINE DEMO MODE  (regex sidecar, no API keys — not production)", flush=True)
     print("Try: don't add a fallback here   → target the errors subagent", flush=True)
     print("Try: use SQLite instead of DuckDB → expect pushback", flush=True)
     if not args.no_browser:
@@ -177,15 +205,18 @@ def cmd_demo(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     adapter = get_adapter(args.adapter)
     ref = _resolve_session(adapter, args.session)
-    sidecar = build_sidecar(args.sidecar)
+    sidecar = build_sidecar(_sidecar_choice(args))
     state = default_state_dir(ref.cwd)
     store = SteeringStore(state, ref.session_id, sidecar)
-    app = DeckApp(adapter, ref, store, sidecar, demo=False)
+    demo_mode = sidecar.name == "mock"
+    app = DeckApp(adapter, ref, store, sidecar, demo=demo_mode)
     httpd = serve(app, args.host, args.port)
     url = f"http://{args.host}:{args.port}/"
     print(f"steerdeck  {url}", flush=True)
     print(f"session    {ref.session_id}", flush=True)
     print(f"sidecar    {sidecar.name}", flush=True)
+    if demo_mode:
+        print("OFFLINE DEMO MODE  mock sidecar — not a production LLM reviewer", flush=True)
     if not args.no_browser:
         webbrowser.open(url)
     try:
@@ -218,7 +249,7 @@ def cmd_sessions(args: argparse.Namespace) -> int:
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:
-    control = SessionControl(_session_arg(args), args.adapter, args.sidecar)
+    control = SessionControl(_session_arg(args), args.adapter, _sidecar_choice(args))
     snapshot = control.inspect()
     if args.json:
         print(json.dumps(snapshot, indent=2))
@@ -233,7 +264,7 @@ def cmd_steer(args: argparse.Namespace) -> int:
     text = args.directive or args.text
     if not text:
         raise SystemExit("steer requires --directive or --text")
-    control = SessionControl(_session_arg(args), args.adapter, args.sidecar)
+    control = SessionControl(_session_arg(args), args.adapter, _sidecar_choice(args))
     directive = control.steer(args.target, text, source="human")
     print(json.dumps(directive, indent=2))
     if args.confirm and directive.get("status") == "accepted":
@@ -243,7 +274,7 @@ def cmd_steer(args: argparse.Namespace) -> int:
 
 
 def cmd_review(args: argparse.Namespace) -> int:
-    control = SessionControl(_session_arg(args), args.adapter, args.sidecar)
+    control = SessionControl(_session_arg(args), args.adapter, _sidecar_choice(args))
     result = control.review(args.id, args.action, args.text)
     print(json.dumps(result, indent=2))
     return 0
@@ -258,11 +289,11 @@ def cmd_supervise(args: argparse.Namespace) -> int:
         plant_supervisor_signals(paths, cwd)
         session = paths["transcript"]
         policy_path = args.policy or (paths["workspace"] / "steerdeck.yaml")
-        sidecar_name = args.sidecar or "mock"
+        sidecar_name = _sidecar_choice(args) or "mock"
     else:
         session = Path(_session_arg(args)) if _session_arg(args) else None
         policy_path = args.policy
-        sidecar_name = args.sidecar
+        sidecar_name = _sidecar_choice(args)
         paths = None
         cwd = None
     adapter = get_adapter(args.adapter)
@@ -282,10 +313,14 @@ def cmd_supervise(args: argparse.Namespace) -> int:
     )
     tree = distill(adapter.load(ref))
     result = supervisor.run_once(tree)
+    if args.demo and not args.json:
+        print("OFFLINE DEMO MODE  (regex sidecar, no API keys — not production)", flush=True)
     if args.once or args.json:
         payload = result.to_dict()
         payload["inbox"] = store.inbox_payloads()
         payload["policy"] = str(policy_file)
+        payload["mode"] = "offline-demo" if args.demo else "live"
+        payload["sidecar"] = sidecar.name
         print(json.dumps(payload, indent=2))
         if args.once:
             return 0
@@ -316,7 +351,7 @@ def cmd_supervise(args: argparse.Namespace) -> int:
 
 def cmd_mcp(args: argparse.Namespace) -> int:
     session = Path(args.session) if args.session else None
-    McpServer(session=session, adapter=args.adapter, sidecar=args.sidecar).serve_stdio()
+    McpServer(session=session, adapter=args.adapter, sidecar=_sidecar_choice(args)).serve_stdio()
     return 0
 
 
@@ -376,6 +411,7 @@ def _print_tree(node, indent: int) -> None:
 
 
 def _headless_demo(paths: dict[str, Path], cwd: str) -> int:
+    print("OFFLINE DEMO MODE  (regex sidecar, no API keys — not production)", flush=True)
     adapter = get_adapter("claude-code")
     ref = adapter.resolve(paths["transcript"])
     tree = distill(adapter.load(ref))

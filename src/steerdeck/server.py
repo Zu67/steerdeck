@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +19,8 @@ from steerdeck.steering import SteeringStore
 from steerdeck.supervisor import Supervisor, load_supervisor_snapshot
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+logger = logging.getLogger("steerdeck.server")
+SUPERVISOR_BACKOFF = (0.4, 1.0, 2.0, 5.0, 10.0)
 MIME = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -46,8 +49,12 @@ class DeckApp:
         self._lock = threading.Lock()
         self._tree: TreeOfIntent | None = None
         self._fingerprint = ""
+        self._supervised_fingerprint = ""
         self._subscribers: list[threading.Event] = []
         self._stop = threading.Event()
+        self._backoff_index = 0
+        self._backoff_schedule = SUPERVISOR_BACKOFF
+        self._poll = self._backoff_schedule[0]
         self.refresh()
 
     def refresh(self) -> TreeOfIntent:
@@ -66,16 +73,51 @@ class DeckApp:
             return self._tree
 
     def watch_loop(self) -> None:
-        while not self._stop.wait(0.4):
+        while not self._stop.wait(self._poll):
             try:
                 fingerprint = self.adapter.fingerprint(self.ref)
             except OSError:
                 continue
-            if fingerprint != self._fingerprint:
-                tree = self.refresh()
-                if self.supervisor is not None:
+            need_reload = fingerprint != self._fingerprint
+            need_supervise = self.supervisor is not None and fingerprint != self._supervised_fingerprint
+            if not need_reload and not need_supervise:
+                continue
+            if need_reload:
+                try:
+                    bundle = self.adapter.load(self.ref)
+                    tree = distill(bundle)
+                except Exception:
+                    logger.exception("Failed to reload session %s", self.ref.session_id)
+                    continue
+                with self._lock:
+                    self._tree = tree
+                    self._fingerprint = fingerprint
+            else:
+                tree = self.tree()
+            if need_supervise:
+                try:
                     self.supervisor.run_once(tree)
-                self._broadcast()
+                except Exception:
+                    logger.exception(
+                        "Supervisor pass failed for %s; retrying without advancing supervised fingerprint",
+                        self.ref.session_id,
+                    )
+                    self._bump_backoff()
+                    self._broadcast()
+                    continue
+                self._reset_backoff()
+                with self._lock:
+                    self._supervised_fingerprint = fingerprint
+            self._broadcast()
+
+    def _bump_backoff(self) -> None:
+        steps = self._backoff_schedule
+        self._backoff_index = min(self._backoff_index + 1, len(steps) - 1)
+        self._poll = steps[self._backoff_index]
+
+    def _reset_backoff(self) -> None:
+        self._backoff_index = 0
+        self._poll = self._backoff_schedule[0]
 
     def stop(self) -> None:
         self._stop.set()
@@ -169,9 +211,7 @@ def _make_handler(app: DeckApp) -> type[BaseHTTPRequestHandler]:
                     directive = app.store.confirm(directive_id)
                     from steerdeck.supervisor import SupervisorLog
 
-                    SupervisorLog(app.store.state_dir, app.ref.session_id).mark_outcome(
-                        directive_id, "human_confirmed"
-                    )
+                    SupervisorLog(app.store.state_dir, app.ref.session_id).mark_outcome(directive_id, "human_confirmed")
                     app._broadcast()
                     self._json(200, directive.to_dict())
                     return
@@ -180,9 +220,7 @@ def _make_handler(app: DeckApp) -> type[BaseHTTPRequestHandler]:
                     directive = app.store.withdraw(directive_id)
                     from steerdeck.supervisor import SupervisorLog
 
-                    SupervisorLog(app.store.state_dir, app.ref.session_id).mark_outcome(
-                        directive_id, "human_withdrawn"
-                    )
+                    SupervisorLog(app.store.state_dir, app.ref.session_id).mark_outcome(directive_id, "human_withdrawn")
                     app._broadcast()
                     self._json(200, directive.to_dict())
                     return

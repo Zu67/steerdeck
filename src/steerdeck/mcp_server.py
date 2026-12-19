@@ -92,7 +92,7 @@ class McpServer:
                 {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "steerdeck", "version": "0.2.0"},
+                    "serverInfo": {"name": "steerdeck", "version": "0.3.0"},
                 },
             )
         if method == "notifications/initialized" or method is None and "result" in message:

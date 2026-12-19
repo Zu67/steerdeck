@@ -9,9 +9,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from steerdeck.llm import complete_json
 from steerdeck.models import TreeOfIntent
 from steerdeck.policy import Policy, RuleHit, match_rules
-from steerdeck.sidecar import Sidecar, _post_json
+from steerdeck.sidecar import Sidecar
 from steerdeck.steering import SteeringStore, utcnow
 
 
@@ -116,10 +117,17 @@ class SupervisorLog:
                 )
 
 
-def default_supervisor_backend() -> str:
+def default_supervisor_backend(sidecar_name: str | None = None) -> str:
+    """Supervisor drafting follows the sidecar unless STEERDECK_SUPERVISOR is set.
+
+    Mock drafting (canned rule.directive text) is used only when the sidecar is
+    already the explicit mock/demo reviewer.
+    """
     explicit = os.environ.get("STEERDECK_SUPERVISOR", "").strip().lower()
     if explicit:
         return explicit
+    if sidecar_name:
+        return sidecar_name
     return "mock"
 
 
@@ -136,7 +144,7 @@ class Supervisor:
         self.store = store
         self.log = log
         self.sidecar = sidecar
-        self.backend = (backend or default_supervisor_backend()).lower()
+        self.backend = (backend or default_supervisor_backend(sidecar.name)).lower()
 
     def run_once(self, tree: TreeOfIntent) -> SupervisorPass:
         result = SupervisorPass()
@@ -190,14 +198,14 @@ class Supervisor:
     def _resolve(self, hit: RuleHit, directive_id: str, verdict: str) -> str:
         rule = hit.rule
         if verdict == "accept":
-            auto = (
-                self.policy.auto_steer_on_accept
-                and rule.on_accept == "auto_steer"
-                and not rule.human_only
-            )
+            auto = self.policy.auto_steer_on_accept and rule.on_accept == "auto_steer" and not rule.human_only
             if auto:
                 self.store.confirm(directive_id)
                 return "auto_settled"
+            self.store.mark_escalated(directive_id)
+            return "escalated"
+        if verdict == "clarify":
+            # Clarify is never a pushback: always leave it for the engineer.
             self.store.mark_escalated(directive_id)
             return "escalated"
         if rule.on_pushback == "withdraw" and not self.policy.escalate_on_pushback:
@@ -206,9 +214,7 @@ class Supervisor:
         self.store.mark_escalated(directive_id)
         return "escalated"
 
-    def _draft(
-        self, tree: TreeOfIntent, hits: list[RuleHit]
-    ) -> list[tuple[RuleHit, str, str]]:
+    def _draft(self, tree: TreeOfIntent, hits: list[RuleHit]) -> list[tuple[RuleHit, str, str]]:
         if self.backend in {"mock", "local", "deterministic"}:
             return [
                 (
@@ -221,9 +227,7 @@ class Supervisor:
             ]
         return self._llm_draft(tree, hits)
 
-    def _llm_draft(
-        self, tree: TreeOfIntent, hits: list[RuleHit]
-    ) -> list[tuple[RuleHit, str, str]]:
+    def _llm_draft(self, tree: TreeOfIntent, hits: list[RuleHit]) -> list[tuple[RuleHit, str, str]]:
         if not hits:
             return []
         prompt = {
@@ -247,8 +251,7 @@ class Supervisor:
         instruction = (
             "Draft one steering directive per hit. Return JSON: "
             '{"drafts":[{"rule_id","node_id","directive","argument"}]}. '
-            "Keep each directive concrete and aligned with the matched taste rule.\n"
-            + json.dumps(prompt)
+            "Keep each directive concrete and aligned with the matched taste rule.\n" + json.dumps(prompt)
         )
         try:
             payload = _call_supervisor_llm(self.backend, instruction)
@@ -263,76 +266,24 @@ class Supervisor:
         for hit in hits:
             item = by_key.get((hit.rule.id, hit.node.id), {})
             directive = str(item.get("directive") or hit.rule.directive)
-            argument = str(
-                item.get("argument")
-                or f"Rule `{hit.rule.id}` matched {hit.node.name}: {hit.reason}."
-            )
+            argument = str(item.get("argument") or f"Rule `{hit.rule.id}` matched {hit.node.name}: {hit.reason}.")
             if directive.strip():
                 drafted.append((hit, directive, argument))
         return drafted
 
 
 def _call_supervisor_llm(backend: str, instruction: str) -> dict[str, Any]:
-    if backend == "anthropic":
-        api_key = os.environ.get("ANTHROPIC_API_KEY")
-        if not api_key:
-            raise RuntimeError("ANTHROPIC_API_KEY is required for the anthropic supervisor.")
-        model = os.environ.get("STEERDECK_ANTHROPIC_MODEL", "claude-sonnet-4-5")
-        data = _post_json(
-            "https://api.anthropic.com/v1/messages",
-            {
-                "model": model,
-                "max_tokens": 800,
-                "messages": [{"role": "user", "content": instruction}],
-            },
-            {
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-        )
-        text = ""
-        for block in data.get("content") or []:
-            if isinstance(block, dict) and block.get("type") == "text":
-                text += block.get("text") or ""
-        return _extract_json(text)
-    if backend == "openai":
-        api_key = os.environ.get("OPENAI_API_KEY")
-        if not api_key:
-            raise RuntimeError("OPENAI_API_KEY is required for the openai supervisor.")
-        model = os.environ.get("STEERDECK_OPENAI_MODEL", "gpt-4.1-mini")
-        data = _post_json(
-            "https://api.openai.com/v1/chat/completions",
-            {
-                "model": model,
-                "response_format": {"type": "json_object"},
-                "messages": [
-                    {"role": "system", "content": "Draft steering directives as JSON only."},
-                    {"role": "user", "content": instruction},
-                ],
-            },
-            {"authorization": f"Bearer {api_key}", "content-type": "application/json"},
-        )
-        text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-        return _extract_json(str(text))
-    raise ValueError(f"Unknown supervisor backend {backend!r}. Use mock, anthropic, or openai.")
-
-
-def _extract_json(text: str) -> dict[str, Any]:
-    text = text.strip()
-    try:
-        data = json.loads(text)
-        return data if isinstance(data, dict) else {}
-    except json.JSONDecodeError:
-        start = text.find("{")
-        end = text.rfind("}")
-        if start >= 0 and end > start:
-            try:
-                data = json.loads(text[start : end + 1])
-            except json.JSONDecodeError:
-                return {}
-            return data if isinstance(data, dict) else {}
+    if backend in {"mock", "local", "deterministic", "demo"}:
         return {}
+    if backend not in {"anthropic", "openai"}:
+        raise ValueError(f"Unknown supervisor backend {backend!r}. Use mock, anthropic, or openai.")
+    return complete_json(
+        backend,
+        instruction,
+        system="Draft steering directives as JSON only.",
+        max_tokens=800,
+        retries=1,
+    )
 
 
 def load_supervisor_snapshot(state_dir: Path, session_id: str) -> dict[str, Any]:

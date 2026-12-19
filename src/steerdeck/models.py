@@ -6,10 +6,11 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 NodeStatus = Literal["running", "waiting", "done", "error", "idle"]
-Verdict = Literal["accept", "pushback"]
+Verdict = Literal["accept", "pushback", "clarify"]
 DirectiveStatus = Literal[
     "pending_review",
     "pushback",
+    "clarify",
     "accepted",
     "settled",
     "withdrawn",
@@ -51,6 +52,10 @@ class NormalizedEvent:
     is_error: bool = False
     spawn_tool_use_id: str | None = None
     stop_reason: str | None = None
+    parent_uuid: str | None = None
+    session_id: str | None = None
+    is_sidechain: bool = False
+    uuid: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return _as_dict(self)
@@ -113,6 +118,20 @@ class Alert:
 
 
 @dataclass
+class CommandObservation:
+    """Recent tool/command output distilled from the live session log."""
+
+    tool: str
+    command: str = ""
+    output: str = ""
+    is_error: bool = False
+    ts: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return _as_dict(self)
+
+
+@dataclass
 class IntentNode:
     id: str
     parent_id: str | None
@@ -129,6 +148,7 @@ class IntentNode:
     children: list[IntentNode] = field(default_factory=list)
     last_updated: str | None = None
     spawn_prompt: str | None = None
+    observations: list[CommandObservation] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return _as_dict(self)
@@ -178,15 +198,37 @@ class Evidence:
 
 
 @dataclass
+class Citation:
+    """Grounded file:line pointer produced by the sidecar reviewer."""
+
+    file: str
+    line: int | None = None
+    excerpt: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"file": self.file, "line": self.line, "excerpt": self.excerpt}
+
+
+@dataclass
 class ReviewResult:
     verdict: Verdict
     argument: str
     evidence: list[Evidence] = field(default_factory=list)
+    citations: list[Citation] = field(default_factory=list)
     suggested_revision: str | None = None
+    suggested_directive: str | None = None
     backend: str = "mock"
 
+    @property
+    def rationale(self) -> str:
+        return self.argument
+
     def to_dict(self) -> dict[str, Any]:
-        return _as_dict(self)
+        payload = _as_dict(self)
+        payload["rationale"] = self.argument
+        if not payload.get("suggested_directive") and self.suggested_revision:
+            payload["suggested_directive"] = self.suggested_revision
+        return payload
 
 
 @dataclass

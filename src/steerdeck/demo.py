@@ -305,8 +305,7 @@ def _schema_initial(cwd: str) -> list[dict[str, Any]]:
             cwd,
             SCHEMA_ID,
             "msg_schema_scan",
-            "Nightly loads are scan-heavy aggregations. I'm assuming we can introduce DuckDB "
-            "without touching auth/.",
+            "Nightly loads are scan-heavy aggregations. I'm assuming we can introduce DuckDB without touching auth/.",
         ),
     ]
 
@@ -406,8 +405,6 @@ def nightly_load(drop_dir: Path) -> int:
 
 def start_replay_thread(paths: dict[str, Path], cwd: str) -> tuple[threading.Thread, threading.Event]:
     stop = threading.Event()
-    thread = threading.Thread(
-        target=replay_later, args=(paths, cwd, stop), name="steerdeck-demo-replay", daemon=True
-    )
+    thread = threading.Thread(target=replay_later, args=(paths, cwd, stop), name="steerdeck-demo-replay", daemon=True)
     thread.start()
     return thread, stop

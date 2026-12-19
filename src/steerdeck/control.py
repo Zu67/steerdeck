@@ -23,9 +23,17 @@ class SessionControl:
     ) -> None:
         self.adapter = get_adapter(adapter_name)
         self.ref = self._resolve(session)
-        self.sidecar = build_sidecar(sidecar_name)
+        self.sidecar_name = sidecar_name
+        self._sidecar = None
         self.state_dir = Path(state_dir) if state_dir else default_state_dir(self.ref.cwd)
-        self.store = SteeringStore(self.state_dir, self.ref.session_id, self.sidecar)
+        self.store = SteeringStore(self.state_dir, self.ref.session_id, sidecar=None)
+
+    @property
+    def sidecar(self):
+        if self._sidecar is None:
+            self._sidecar = build_sidecar(self.sidecar_name)
+            self.store.sidecar = self._sidecar
+        return self._sidecar
 
     def tree(self) -> TreeOfIntent:
         return distill(self.adapter.load(self.ref))
@@ -52,10 +60,11 @@ class SessionControl:
             "directives": [item.to_dict() for item in self.store.list()],
             "inbox": self.store.inbox_payloads(),
             "supervisor": load_supervisor_snapshot(self.state_dir, self.ref.session_id),
-            "sidecar": self.sidecar.name,
+            "sidecar": (self.store.sidecar.name if self.store.sidecar else (self.sidecar_name or "auto")),
         }
 
     def steer(self, target: str, directive: str, source: str = "agent") -> dict[str, Any]:
+        self.store.sidecar = self.sidecar
         item = self.store.submit(self.tree(), target, directive, source=source)
         return item.to_dict()
 
@@ -67,6 +76,7 @@ class SessionControl:
         elif action == "revise":
             if not text:
                 raise ValueError("revise requires --text / directive text")
+            self.store.sidecar = self.sidecar
             item = self.store.revise(self.tree(), directive_id, text)
         else:
             raise ValueError(f"Unknown review action {action!r}")
