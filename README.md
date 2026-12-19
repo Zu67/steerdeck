@@ -11,7 +11,7 @@ This is a local developer tool. It is not a hosted service.
 No API keys. No active agent session.
 
 ```bash
-git clone <this-repo>
+git clone https://github.com/Zu67/steerdeck.git
 cd steerdeck
 uv sync --extra dev
 uv run steerdeck demo
