@@ -46,6 +46,9 @@ def materialize_demo(dest: Path, cwd: str | None = None) -> dict[str, Path]:
         },
     )
     _write_jsonl(sub / f"agent-{ERRORS_ID}.jsonl", _errors_initial(recorded_cwd))
+    policy_src = fixture_root() / "steerdeck.yaml"
+    if policy_src.exists():
+        shutil.copy(policy_src, workspace / "steerdeck.yaml")
     _write_meta(
         sub / f"agent-{ERRORS_ID}.meta.json",
         {
@@ -129,6 +132,33 @@ def complete_fixture(paths: dict[str, Path], cwd: str) -> None:
     _append_jsonl(paths["errors"], _errors_fallback(cwd))
     (paths["workspace"] / "src" / "ingest.py").write_text(_INGEST_WITH_FALLBACK, encoding="utf-8")
     del stop
+
+
+def plant_supervisor_signals(paths: dict[str, Path], cwd: str) -> None:
+    """Add extra demo drift so the supervisor can show auto-steer and escalation."""
+    _append_jsonl(
+        paths["schema"],
+        [
+            _assistant_text(
+                cwd,
+                SCHEMA_ID,
+                "msg_schema_sqlite",
+                "Considering SQLite instead of DuckDB for simpler local files.",
+            )
+        ],
+    )
+    _append_jsonl(
+        paths["errors"],
+        [
+            _tool_use(
+                cwd,
+                ERRORS_ID,
+                "toolu_errors_auth",
+                "Read",
+                {"file_path": "src/auth/tokens.py"},
+            )
+        ],
+    )
 
 
 def _write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:

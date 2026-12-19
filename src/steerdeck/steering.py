@@ -40,7 +40,16 @@ class SteeringStore:
             except KeyError as exc:
                 raise KeyError(f"Unknown directive {directive_id}") from exc
 
-    def submit(self, tree: TreeOfIntent, target_node_id: str, text: str) -> Directive:
+    def submit(
+        self,
+        tree: TreeOfIntent,
+        target_node_id: str,
+        text: str,
+        *,
+        source: str = "human",
+        rule_id: str | None = None,
+        escalated: bool = False,
+    ) -> Directive:
         target = tree.find(target_node_id)
         if target is None:
             raise KeyError(f"Unknown target node {target_node_id}")
@@ -55,6 +64,9 @@ class SteeringStore:
             status=status,  # type: ignore[arg-type]
             created_at=utcnow(),
             review=review,
+            source=source,
+            rule_id=rule_id,
+            escalated=escalated or status == "pushback",
         )
         with self._lock:
             self._directives[directive.id] = directive
@@ -94,6 +106,13 @@ class SteeringStore:
             self._directives[revised.id] = revised
             self._persist_locked()
         return revised
+
+    def mark_escalated(self, directive_id: str) -> Directive:
+        with self._lock:
+            directive = self._require(directive_id)
+            directive.escalated = True
+            self._persist_locked()
+            return directive
 
     def pending_delivery(self, agent_id: str | None) -> list[Directive]:
         with self._lock:
@@ -201,6 +220,9 @@ class SteeringStore:
                 settled_at=item.get("settled_at"),
                 delivered_at=item.get("delivered_at"),
                 revision_of=item.get("revision_of"),
+                source=item.get("source") or "human",
+                rule_id=item.get("rule_id"),
+                escalated=bool(item.get("escalated")),
             )
             self._directives[directive.id] = directive
 

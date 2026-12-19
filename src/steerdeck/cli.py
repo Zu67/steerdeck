@@ -9,12 +9,21 @@ import webbrowser
 from pathlib import Path
 
 from steerdeck.adapters import get_adapter, list_adapters
-from steerdeck.demo import complete_fixture, materialize_demo, start_replay_thread
+from steerdeck.control import SessionControl
+from steerdeck.demo import (
+    complete_fixture,
+    materialize_demo,
+    plant_supervisor_signals,
+    start_replay_thread,
+)
 from steerdeck.hooks import hook_config_snippet, run_claude_hook
 from steerdeck.intent import distill
+from steerdeck.mcp_server import McpServer
+from steerdeck.policy import find_policy, load_policy
 from steerdeck.server import DeckApp, serve, wait_forever
 from steerdeck.sidecar import build_sidecar
 from steerdeck.steering import SteeringStore, default_state_dir
+from steerdeck.supervisor import Supervisor, SupervisorLog
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,17 +54,56 @@ def main(argv: list[str] | None = None) -> int:
     tree_p.add_argument("--adapter", default="claude-code")
     tree_p.add_argument("--json", action="store_true")
 
+    inspect_p = sub.add_parser("inspect", help="Machine-readable tree, alerts, and steering state")
+    inspect_p.add_argument("session", nargs="?", help="Transcript path or session directory")
+    inspect_p.add_argument("--session", dest="session_flag", default=None)
+    inspect_p.add_argument("--adapter", default="claude-code")
+    inspect_p.add_argument("--sidecar", default=None)
+    inspect_p.add_argument("--json", action="store_true", default=True)
+
     sessions_p = sub.add_parser("sessions", help="List discoverable sessions")
     sessions_p.add_argument("--adapter", default="claude-code")
     sessions_p.add_argument("--root", type=Path, default=None)
 
     steer_p = sub.add_parser("steer", help="Submit a directive for sidecar review")
-    steer_p.add_argument("session")
+    steer_p.add_argument("session", nargs="?")
+    steer_p.add_argument("--session", dest="session_flag", default=None)
     steer_p.add_argument("--target", default="root")
-    steer_p.add_argument("--text", required=True)
+    steer_p.add_argument("--text", default=None)
+    steer_p.add_argument("--directive", default=None)
     steer_p.add_argument("--adapter", default="claude-code")
     steer_p.add_argument("--sidecar", default=None)
     steer_p.add_argument("--confirm", action="store_true", help="Settle immediately if accepted")
+    steer_p.add_argument("--json", action="store_true")
+
+    review_p = sub.add_parser("review", help="Confirm, revise, or withdraw a reviewed directive")
+    review_p.add_argument("session", nargs="?")
+    review_p.add_argument("--session", dest="session_flag", default=None)
+    review_p.add_argument("--id", required=True)
+    review_p.add_argument("--action", required=True, choices=["confirm", "revise", "withdraw"])
+    review_p.add_argument("--text", default=None)
+    review_p.add_argument("--adapter", default="claude-code")
+    review_p.add_argument("--sidecar", default=None)
+    review_p.add_argument("--json", action="store_true")
+
+    supervise_p = sub.add_parser("supervise", help="Watch the tree and auto-steer against a taste policy")
+    supervise_p.add_argument("session", nargs="?")
+    supervise_p.add_argument("--session", dest="session_flag", default=None)
+    supervise_p.add_argument("--policy", type=Path, default=None)
+    supervise_p.add_argument("--demo", action="store_true")
+    supervise_p.add_argument("--once", action="store_true", help="Run one supervisor pass and exit")
+    supervise_p.add_argument("--dir", type=Path, default=None)
+    supervise_p.add_argument("--adapter", default="claude-code")
+    supervise_p.add_argument("--sidecar", default=None)
+    supervise_p.add_argument("--host", default="127.0.0.1")
+    supervise_p.add_argument("--port", type=int, default=8765)
+    supervise_p.add_argument("--no-browser", action="store_true")
+    supervise_p.add_argument("--json", action="store_true")
+
+    mcp_p = sub.add_parser("mcp", help="Run the stdio MCP server for agent clients")
+    mcp_p.add_argument("--session", default=None)
+    mcp_p.add_argument("--adapter", default="claude-code")
+    mcp_p.add_argument("--sidecar", default=None)
 
     inbox_p = sub.add_parser("inbox", help="Show settled steering directives")
     inbox_p.add_argument("--state-dir", type=Path, default=None)
@@ -73,10 +121,18 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_serve(args)
     if args.command == "tree":
         return cmd_tree(args)
+    if args.command == "inspect":
+        return cmd_inspect(args)
     if args.command == "sessions":
         return cmd_sessions(args)
     if args.command == "steer":
         return cmd_steer(args)
+    if args.command == "review":
+        return cmd_review(args)
+    if args.command == "supervise":
+        return cmd_supervise(args)
+    if args.command == "mcp":
+        return cmd_mcp(args)
     if args.command == "inbox":
         return cmd_inbox(args)
     if args.command == "hook":
@@ -161,17 +217,106 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_inspect(args: argparse.Namespace) -> int:
+    control = SessionControl(_session_arg(args), args.adapter, args.sidecar)
+    snapshot = control.inspect()
+    if args.json:
+        print(json.dumps(snapshot, indent=2))
+        return 0
+    _print_tree(control.tree().root, 0)
+    for alert in snapshot["alerts"]:
+        print(f"! {alert['node_id']}: {alert['text']}")
+    return 0
+
+
 def cmd_steer(args: argparse.Namespace) -> int:
+    text = args.directive or args.text
+    if not text:
+        raise SystemExit("steer requires --directive or --text")
+    control = SessionControl(_session_arg(args), args.adapter, args.sidecar)
+    directive = control.steer(args.target, text, source="human")
+    print(json.dumps(directive, indent=2))
+    if args.confirm and directive.get("status") == "accepted":
+        settled = control.review(directive["id"], "confirm")
+        print(json.dumps(settled, indent=2))
+    return 0
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    control = SessionControl(_session_arg(args), args.adapter, args.sidecar)
+    result = control.review(args.id, args.action, args.text)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def cmd_supervise(args: argparse.Namespace) -> int:
+    if args.demo:
+        dest = args.dir or Path.cwd() / ".steerdeck-supervise-demo"
+        paths = materialize_demo(dest)
+        cwd = str(paths["workspace"].resolve())
+        complete_fixture(paths, cwd)
+        plant_supervisor_signals(paths, cwd)
+        session = paths["transcript"]
+        policy_path = args.policy or (paths["workspace"] / "steerdeck.yaml")
+        sidecar_name = args.sidecar or "mock"
+    else:
+        session = Path(_session_arg(args)) if _session_arg(args) else None
+        policy_path = args.policy
+        sidecar_name = args.sidecar
+        paths = None
+        cwd = None
     adapter = get_adapter(args.adapter)
-    ref = adapter.resolve(Path(args.session))
-    tree = distill(adapter.load(ref))
-    sidecar = build_sidecar(args.sidecar)
+    ref = adapter.resolve(session) if session else _resolve_session(adapter, None)
+    cwd = cwd or ref.cwd
+    policy_file = find_policy(policy_path, Path(cwd) if cwd else Path.cwd())
+    if policy_file is None:
+        raise SystemExit("No steerdeck.yaml found. Pass --policy or run from a workspace that has one.")
+    policy = load_policy(policy_file)
+    sidecar = build_sidecar(sidecar_name)
     store = SteeringStore(default_state_dir(ref.cwd), ref.session_id, sidecar)
-    directive = store.submit(tree, args.target, args.text)
-    print(json.dumps(directive.to_dict(), indent=2))
-    if args.confirm and directive.status == "accepted":
-        settled = store.confirm(directive.id)
-        print(json.dumps(settled.to_dict(), indent=2))
+    supervisor = Supervisor(
+        policy,
+        store,
+        SupervisorLog(store.state_dir, ref.session_id),
+        sidecar,
+    )
+    tree = distill(adapter.load(ref))
+    result = supervisor.run_once(tree)
+    if args.once or args.json:
+        payload = result.to_dict()
+        payload["inbox"] = store.inbox_payloads()
+        payload["policy"] = str(policy_file)
+        print(json.dumps(payload, indent=2))
+        if args.once:
+            return 0
+    else:
+        print(f"supervisor policy  {policy_file}", flush=True)
+        print(f"hits               {len(result.hits)}", flush=True)
+        print(f"auto-settled       {len(result.settled)}", flush=True)
+        print(f"escalated          {len(result.escalated)}", flush=True)
+        for debate in result.debates:
+            print(
+                f"- {debate.rule_id} @ {debate.node_id}: sidecar {debate.sidecar_verdict} → {debate.outcome}",
+                flush=True,
+            )
+    if args.once:
+        return 0
+    app = DeckApp(adapter, ref, store, sidecar, demo=args.demo, supervisor=supervisor)
+    httpd = serve(app, args.host, args.port)
+    url = f"http://{args.host}:{args.port}/"
+    print(f"steerdeck supervise  {url}", flush=True)
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        wait_forever(httpd)
+    finally:
+        app.stop()
+    return 0
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    session = Path(args.session) if args.session else None
+    McpServer(session=session, adapter=args.adapter, sidecar=args.sidecar).serve_stdio()
     return 0
 
 
@@ -203,6 +348,10 @@ def cmd_hook(args: argparse.Namespace) -> int:
     if output:
         sys.stdout.write(output)
     return 0
+
+
+def _session_arg(args: argparse.Namespace) -> str | None:
+    return getattr(args, "session_flag", None) or getattr(args, "session", None)
 
 
 def _resolve_session(adapter, session: str | None):

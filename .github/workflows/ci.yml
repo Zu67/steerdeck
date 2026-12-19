@@ -25,3 +25,5 @@ jobs:
         run: uv run pytest
       - name: Demo smoke
         run: uv run steerdeck demo --headless --no-replay
+      - name: Supervisor smoke
+        run: uv run steerdeck supervise --demo --once --json --no-browser

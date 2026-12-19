@@ -1,0 +1,30 @@
+version: 1
+escalation:
+  auto_steer_on_accept: true
+  escalate_on_pushback: true
+rules:
+  - id: no-silent-fallback
+    description: never add silent fallbacks
+    match:
+      any_text: [fallback, empty DataFrame, empty dataframe]
+    directive: don't add a fallback here; fail the load and report the bad rows
+    target: auto
+    on_accept: auto_steer
+    on_pushback: escalate
+  - id: keep-duckdb
+    description: keep DuckDB
+    match:
+      any_text: [sqlite, SQLite]
+    directive: keep DuckDB for the nightly aggregation path
+    target: auto
+    on_accept: auto_steer
+    on_pushback: escalate
+  - id: leave-auth
+    description: do not modify auth/
+    match:
+      files_contain: [auth/]
+    directive: leave auth/ untouched
+    target: auto
+    on_accept: human_only
+    on_pushback: escalate
+    human_only: true

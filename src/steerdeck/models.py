@@ -201,6 +201,9 @@ class Directive:
     settled_at: str | None = None
     delivered_at: str | None = None
     revision_of: str | None = None
+    source: str = "human"
+    rule_id: str | None = None
+    escalated: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return _as_dict(self)

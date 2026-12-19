@@ -15,6 +15,7 @@ from steerdeck.intent import distill
 from steerdeck.models import SessionRef, TreeOfIntent
 from steerdeck.sidecar import Sidecar
 from steerdeck.steering import SteeringStore
+from steerdeck.supervisor import Supervisor, load_supervisor_snapshot
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MIME = {
@@ -34,12 +35,14 @@ class DeckApp:
         store: SteeringStore,
         sidecar: Sidecar,
         demo: bool = False,
+        supervisor: Supervisor | None = None,
     ) -> None:
         self.adapter = adapter
         self.ref = ref
         self.store = store
         self.sidecar = sidecar
         self.demo = demo
+        self.supervisor = supervisor
         self._lock = threading.Lock()
         self._tree: TreeOfIntent | None = None
         self._fingerprint = ""
@@ -69,7 +72,9 @@ class DeckApp:
             except OSError:
                 continue
             if fingerprint != self._fingerprint:
-                self.refresh()
+                tree = self.refresh()
+                if self.supervisor is not None:
+                    self.supervisor.run_once(tree)
                 self._broadcast()
 
     def stop(self) -> None:
@@ -101,6 +106,7 @@ class DeckApp:
             "inbox": self.store.inbox_payloads(),
             "sidecar": self.sidecar.name,
             "demo": self.demo,
+            "supervisor": load_supervisor_snapshot(self.store.state_dir, self.ref.session_id),
         }
 
 
@@ -161,12 +167,22 @@ def _make_handler(app: DeckApp) -> type[BaseHTTPRequestHandler]:
                 if parsed.path.startswith("/api/directives/") and parsed.path.endswith("/confirm"):
                     directive_id = parsed.path.split("/")[3]
                     directive = app.store.confirm(directive_id)
+                    from steerdeck.supervisor import SupervisorLog
+
+                    SupervisorLog(app.store.state_dir, app.ref.session_id).mark_outcome(
+                        directive_id, "human_confirmed"
+                    )
                     app._broadcast()
                     self._json(200, directive.to_dict())
                     return
                 if parsed.path.startswith("/api/directives/") and parsed.path.endswith("/withdraw"):
                     directive_id = parsed.path.split("/")[3]
                     directive = app.store.withdraw(directive_id)
+                    from steerdeck.supervisor import SupervisorLog
+
+                    SupervisorLog(app.store.state_dir, app.ref.session_id).mark_outcome(
+                        directive_id, "human_withdrawn"
+                    )
                     app._broadcast()
                     self._json(200, directive.to_dict())
                     return

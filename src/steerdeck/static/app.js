@@ -74,15 +74,48 @@ function renderTargets(root) {
   }
 }
 
+function nodeName(nodeId) {
+  const tree = state.snapshot && state.snapshot.tree;
+  const node = tree ? findNode(tree.root, nodeId) : null;
+  return node ? node.name : nodeId;
+}
+
+function openDirective(directiveId) {
+  const item = ((state.snapshot && state.snapshot.directives) || []).find((entry) => entry.id === directiveId);
+  if (item) renderReview(item);
+}
+
+function renderSupervisor(supervisor) {
+  const debates = (supervisor && supervisor.debates) || [];
+  $("supervisor").innerHTML = debates.length
+    ? debates
+        .slice()
+        .reverse()
+        .map((item) => {
+          const escalated = item.outcome === "escalated" ? "escalated" : "";
+          const badge = item.outcome === "escalated" ? `<span class="badge">needs engineer</span>` : "";
+          return `<button type="button" class="history-item ${escalated}" data-directive="${escapeHtml(item.directive_id)}"><strong>${escapeHtml(item.outcome)}</strong> · ${escapeHtml(item.rule_id)} · ${escapeHtml(nodeName(item.node_id))} · sidecar ${escapeHtml(item.sidecar_verdict)} ${badge}<br>${escapeHtml(item.directive)}<div class="evidence">supervisor: ${escapeHtml(item.supervisor_argument)}</div><div class="evidence">sidecar: ${escapeHtml(item.sidecar_argument)}</div></button>`;
+        })
+        .join("")
+    : "<div class='muted'>No supervisor debates yet.</div>";
+  $("supervisor").querySelectorAll("[data-directive]").forEach((button) => {
+    button.onclick = () => openDirective(button.dataset.directive);
+  });
+}
+
 function renderHistory(directives) {
   $("history").innerHTML = (directives || [])
     .slice()
     .reverse()
     .map((item) => {
       const verdict = item.review ? item.review.verdict : "";
-      return `<div class="history-item"><strong>${escapeHtml(item.status)}</strong> · ${escapeHtml(item.target_node_id)} · ${escapeHtml(verdict)}<br>${escapeHtml(item.text)}</div>`;
+      const escalated = item.escalated && (item.status === "accepted" || item.status === "pushback") ? "escalated" : "";
+      return `<button type="button" class="history-item ${escalated}" data-directive="${escapeHtml(item.id)}"><strong>${escapeHtml(item.status)}</strong> · ${escapeHtml(nodeName(item.target_node_id))} · ${escapeHtml(verdict)}<br>${escapeHtml(item.text)}</button>`;
     })
     .join("") || "<div class='muted'>No directives yet.</div>";
+  $("history").querySelectorAll("[data-directive]").forEach((button) => {
+    button.onclick = () => openDirective(button.dataset.directive);
+  });
 }
 
 function renderReview(directive) {
@@ -95,8 +128,10 @@ function renderReview(directive) {
     return;
   }
   state.activeDirective = directive;
+  if ($("target") && directive.target_node_id) $("target").value = directive.target_node_id;
   const review = directive.review;
   const settled = directive.status === "settled" || directive.status === "withdrawn";
+  const needsEngineer = directive.escalated && !settled;
   const evidence = (review.evidence || [])
     .map((item) => `<div class="evidence"><span>${escapeHtml(item.kind)}</span> ${escapeHtml(item.ref)}<br>${escapeHtml(item.quote)}</div>`)
     .join("");
@@ -113,6 +148,8 @@ function renderReview(directive) {
   box.className = `review ${review.verdict}`;
   box.innerHTML = `
     <strong>${escapeHtml(directive.status === "settled" ? "settled" : review.verdict)}</strong>
+    ${needsEngineer ? `<span class="badge">needs engineer</span>` : ""}
+    <p class="directive-text">${escapeHtml(directive.text)}</p>
     <p>${escapeHtml(review.argument)}</p>
     ${evidence}
     ${revision}
@@ -159,11 +196,17 @@ function applySnapshot(snapshot) {
   renderIntent(node);
   renderTargets(tree.root);
   renderHistory(snapshot.directives);
+  renderSupervisor(snapshot.supervisor);
   if (state.activeDirective) {
     const latest = (snapshot.directives || []).find((item) => item.id === state.activeDirective.id);
     if (latest && latest.status !== state.activeDirective.status) {
       renderReview(latest.status === "withdrawn" ? null : latest);
     }
+  } else {
+    const open = (snapshot.directives || []).find(
+      (item) => item.escalated && (item.status === "accepted" || item.status === "pushback")
+    );
+    if (open) renderReview(open);
   }
 }
 

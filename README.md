@@ -68,6 +68,88 @@ steerdeck steer path/to/session.jsonl --target errors --text "don't add a fallba
 steerdeck inbox
 ```
 
+## Agent-driven monitoring and steering
+
+An AI agent can watch the same Tree of Intent a human sees, without scraping the dashboard.
+
+### JSON CLI
+
+```bash
+steerdeck inspect path/to/session.jsonl --json
+steerdeck steer --session path/to/session.jsonl --target errors --directive "don't add a fallback here" --json
+steerdeck review --session path/to/session.jsonl --id <directive-id> --action confirm --json
+steerdeck review --session path/to/session.jsonl --id <directive-id> --action revise --text "..." --json
+steerdeck review --session path/to/session.jsonl --id <directive-id> --action withdraw --json
+```
+
+`inspect` returns the tree, drift alerts, open directives, inbox, and supervisor debates. `steer` still runs the sidecar. `review` is the confirm / revise / withdraw step.
+
+### MCP server
+
+```bash
+steerdeck mcp --session path/to/session.jsonl
+```
+
+The stdio server speaks MCP and exposes:
+
+| Tool | Purpose |
+| --- | --- |
+| `get_intent_tree` | Live Tree of Intent |
+| `list_drift_alerts` | Drift and warning alerts |
+| `propose_steering` | Submit a directive for sidecar review |
+| `resolve_steering` | `confirm`, `revise`, or `withdraw` |
+
+Point an MCP client at `steerdeck mcp`. Pass `session` on each tool call, or start the server with `--session`.
+
+### Supervisor mode
+
+`steerdeck supervise` reads a declarative taste policy and watches the live tree. When a node drifts, the supervisor drafts a directive and runs it through the **same sidecar** a human uses.
+
+```yaml
+# steerdeck.yaml
+version: 1
+escalation:
+  auto_steer_on_accept: true
+  escalate_on_pushback: true
+rules:
+  - id: no-silent-fallback
+    description: never add silent fallbacks
+    match:
+      any_text: [fallback, empty DataFrame]
+    directive: don't add a fallback here; fail the load and report the bad rows
+    on_accept: auto_steer
+    on_pushback: escalate
+  - id: keep-duckdb
+    description: keep DuckDB
+    match:
+      any_text: [SQLite]
+    directive: keep DuckDB for the nightly aggregation path
+  - id: leave-auth
+    description: do not modify auth/
+    match:
+      files_contain: [auth/]
+    directive: leave auth/ untouched
+    human_only: true
+```
+
+Escalation:
+
+- Sidecar `accept` and the rule allows auto-steer → settle and write `.steerdeck/inbox`
+- Sidecar `pushback`, or the rule is `human_only` / `escalate_on_pushback` → log the supervisor-vs-sidecar debate and surface it in the dashboard and CLI for the engineer
+
+Zero-credential demo:
+
+```bash
+uv run steerdeck supervise --demo
+uv run steerdeck supervise --demo --once --json
+```
+
+`--demo` plants the fallback drift plus a SQLite consideration and an `auth/` read, then runs the policy above. Mock mode needs no API keys. Set `STEERDECK_SUPERVISOR=anthropic` or `openai` (with the matching API key) to let a model draft the directive text; the sidecar loop stays the same.
+
+```bash
+steerdeck supervise path/to/session.jsonl --policy steerdeck.yaml
+```
+
 ## Sidecar backends
 
 | Mode | How |
@@ -86,11 +168,15 @@ flowchart LR
   adapter --> bundle["Normalized SessionBundle"]
   bundle --> distill["Intent distiller"]
   distill --> tree["Tree of Intent"]
-  tree --> ui["Local dashboard / CLI"]
+  tree --> ui["Local dashboard / JSON CLI / MCP"]
+  tree --> supervisor["Supervisor\nsteerdeck.yaml"]
   ui --> directive["Executive directive"]
+  supervisor --> directive
   directive --> sidecar["Sidecar reviewer\nmock / Anthropic / OpenAI"]
   sidecar -->|accept or pushback| ui
+  sidecar -->|auto-steer or escalate| supervisor
   ui -->|confirm| inbox[".steerdeck/inbox"]
+  supervisor -->|auto-steer| inbox
   inbox --> hook["Claude Code hook"]
   hook --> worker["Running agent\nnext safe point"]
 ```
@@ -100,6 +186,8 @@ flowchart LR
 **Tree of Intent.** Each node (root + nested subagents) carries current goal, active assumptions, why-trail decisions, files touched, live status, and drift alerts.
 
 **Steering.** Directives are targeted at the root or a specific subagent. Review is advisory until you settle. Delivery is a file inbox plus a hook, so the worker keeps running.
+
+**Supervisor.** A policy file turns taste rules into drafted directives. Auto-steer happens only after the sidecar accepts and the rule allows it. Pushback and `human_only` rules stay with the engineer.
 
 ## How this differs from Langfuse, Phoenix, and usage monitors
 
