@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>steerdeck</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="mark">steerdeck</span>
+        <span class="sub">tree of intent</span>
+      </div>
+      <div class="meta">
+        <span id="session-id">—</span>
+        <span id="sidecar" class="pill">sidecar</span>
+        <span id="live" class="pill live">live</span>
+      </div>
+    </header>
+    <main>
+      <aside id="tree-pane">
+        <h2>Agent tree</h2>
+        <div id="tree"></div>
+      </aside>
+      <section id="intent-pane">
+        <div class="intent-head">
+          <h2 id="node-name">Select a node</h2>
+          <span id="node-status" class="pill"></span>
+        </div>
+        <p id="node-activity" class="activity"></p>
+        <div id="alerts"></div>
+        <article>
+          <h3>Current goal</h3>
+          <p id="goal"></p>
+        </article>
+        <article>
+          <h3>Active assumptions</h3>
+          <ul id="assumptions"></ul>
+        </article>
+        <article>
+          <h3>Why-trail</h3>
+          <ol id="decisions"></ol>
+        </article>
+        <article>
+          <h3>Files touched</h3>
+          <ul id="files"></ul>
+        </article>
+      </section>
+      <aside id="steer-pane">
+        <h2>Executive steering</h2>
+        <p class="hint">
+          Directives do not pause the worker. The sidecar reviews against the live run, then you
+          confirm, revise, or withdraw.
+        </p>
+        <label>
+          Target
+          <select id="target"></select>
+        </label>
+        <label>
+          Directive
+          <textarea id="directive" rows="3" placeholder="don't add a fallback here"></textarea>
+        </label>
+        <button id="submit" type="button">Review directive</button>
+        <div id="review" class="review hidden"></div>
+        <div id="revise-box" class="revise-box hidden">
+          <label>
+            Revised directive
+            <textarea id="revise-text" rows="3"></textarea>
+          </label>
+          <button id="revise-submit" type="button">Review revision</button>
+        </div>
+        <h3>Recent directives</h3>
+        <div id="history"></div>
+      </aside>
+    </main>
+    <script src="/app.js"></script>
+  </body>
+</html>
