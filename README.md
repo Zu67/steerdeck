@@ -8,9 +8,29 @@ The default sidecar is a **real LLM**. It reads live `git diff` / `git status`, 
 
 This is a local developer tool. It is not a hosted service.
 
-![Live session: sidecar pushback citing src/ingest.py:42 from git diff](docs/demo.svg)
+![Live session: sidecar pushback citing src/ingest.py:42 from git diff](https://raw.githubusercontent.com/Zu67/steerdeck/main/docs/demo.svg)
 
 The visual above is a **real-usage** session (Anthropic sidecar, live git diff, file:line citation). The offline regex loop lives under **Offline demo mode** below and is labeled as such in the CLI and dashboard.
+
+## Install
+
+```bash
+pip install steerdeck
+```
+
+Zero-key demo without cloning:
+
+```bash
+uvx steerdeck demo
+```
+
+From a source checkout (development):
+
+```bash
+git clone https://github.com/Zu67/steerdeck.git
+cd steerdeck
+uv sync --extra dev
+```
 
 ## Real usage
 
@@ -67,6 +87,7 @@ Return schema (strict, retried once, then a hard error):
 Zero API keys. A canned regex sidecar that only knows the fixture's sqlite / DuckDB / auth / fallback story. Useful for a 10-second evaluation and for CI. It is **not** the production path.
 
 ```bash
+uvx steerdeck demo
 uv run steerdeck demo
 uv run steerdeck demo --headless
 uv run steerdeck supervise --demo --once --json
@@ -183,7 +204,7 @@ flowchart LR
   hook --> worker["Running agent, next safe point"]
 ```
 
-**Adapters.** `claude-code` is the production parser. `generic` and `cursor` accept OpenAI-style chat JSONL and hook-event JSONL; see `tests/test_generic_adapter.py` for the shapes that are natively tested.
+**Adapters.** `claude-code` is the production parser. `generic` and `cursor` accept OpenAI-style chat JSONL and hook-event JSONL; see [`tests/test_generic_adapter.py`](https://github.com/Zu67/steerdeck/blob/main/tests/test_generic_adapter.py) for the shapes that are natively tested.
 
 **Sidecar.** Production path: Anthropic Messages or OpenAI-compatible Chat Completions, with schema validation and one retry. Mock regexes live in `steerdeck.mock_sidecar` and are constructed only when mock/demo is explicit.
 

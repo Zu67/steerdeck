@@ -32,7 +32,10 @@ steerdeck = "steerdeck.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/Zu67/steerdeck"
+Repository = "https://github.com/Zu67/steerdeck"
+Documentation = "https://github.com/Zu67/steerdeck#readme"
 Issues = "https://github.com/Zu67/steerdeck/issues"
+Changelog = "https://github.com/Zu67/steerdeck/releases"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/steerdeck"]

@@ -6,8 +6,11 @@ import argparse
 import json
 import sys
 import webbrowser
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as pkg_version
 from pathlib import Path
 
+from steerdeck import __version__ as _fallback_version
 from steerdeck.adapters import get_adapter, list_adapters
 from steerdeck.control import SessionControl
 from steerdeck.demo import (
@@ -27,10 +30,22 @@ from steerdeck.steering import SteeringStore, default_state_dir
 from steerdeck.supervisor import Supervisor, SupervisorLog
 
 
+def _package_version() -> str:
+    try:
+        return pkg_version("steerdeck")
+    except PackageNotFoundError:
+        return _fallback_version
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="steerdeck",
         description="Live tree-of-intent observability and non-blocking steering for coding agents.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {_package_version()}",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
